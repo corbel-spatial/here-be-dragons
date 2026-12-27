@@ -39,3 +39,5 @@ ruff = ">=0.17.1,<0.18"
 [feature.dev.tasks]
 test = "pytest ./tests"
 cov = "pytest --cov=./scripts --cov-report=term-missing"
+lint = "ruff check"
+fix = "ruff check --fix && ruff format"

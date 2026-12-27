@@ -1,0 +1,4 @@
+[lint.per-file-ignores]
+# marimo notebooks use trailing bare expressions for cell outputs (B018)
+# and auto-generate bare `return` statements in cells with no exports (PLR1711).
+"docker/here-be-dragons.py" = ["B018", "PLR1711"]
