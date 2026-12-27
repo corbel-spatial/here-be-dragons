@@ -15,14 +15,14 @@ jobs:
 
     steps:
       - name: Checkout repository
-      # https://github.com/actions/checkout
+        # https://github.com/actions/checkout
         uses: actions/checkout@v7
 
       - name: Setup Pixi
         # https://github.com/prefix-dev/setup-pixi
         uses: prefix-dev/setup-pixi@v0.11.2
         with:
-          pixi-version: v0.83.0
+          pixi-version: v0.87.0
           cache: true
 
       - name: Run version update script
