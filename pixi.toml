@@ -9,8 +9,21 @@ semver = ">=3.1.0,<4"
 
 [environments]
 default = ["default"]
-dev = ["dev"]
 docs = { features = ["docs"], solve-group = "docs" }
+
+[environments.dev]
+features = ["dev"]
+
+[environments.dev.dependencies]
+ty = ">=1.5.0,<2"
+expat = ">=2.8.5,<3"
+geopandas = ">=1.2.0,<2"
+lonboard = ">=0.17.0,<0.18"
+marimo = ">=0.25.1,<0.26"
+pixi-pycharm = ">=0.0.12,<0.0.13"
+pytest = ">=9.1.1,<10"
+pytest-cov = ">=7.1.0,<8"
+ruff = ">=0.17.1,<0.18"
 
 [tasks]
 build-base = "docker context use default && docker compose --project-directory docker --env-file versions.env --progress plain build base"
@@ -26,18 +39,8 @@ dependencies = { "jupyter" = ">=1.1.1,<2", "myst-parser" = ">=5.1.0,<6", "nbsphi
 platforms = ["linux-64"]
 tasks = { "docs" = "make -C docs html" }
 
-[feature.dev.dependencies]
-expat = ">=2.8.5,<3"
-geopandas = ">=1.2.0,<2"
-lonboard = ">=0.17.0,<0.18"
-marimo = ">=0.25.1,<0.26"
-pixi-pycharm = ">=0.0.12,<0.0.13"
-pytest = ">=9.1.1,<10"
-pytest-cov = ">=7.1.0,<8"
-ruff = ">=0.17.1,<0.18"
-
 [feature.dev.tasks]
 test = "pytest ./tests"
 cov = "pytest --cov=./scripts --cov-report=term-missing"
-lint = "ruff check"
-fix = "ruff check --fix && ruff format"
+lint = "ruff check --fix && ruff format"
+typecheck = "ty check"

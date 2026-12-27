@@ -108,7 +108,7 @@ class Version:
     def __lt__(self, other: "Version") -> bool:
         return self._comparison_key() < other._comparison_key()
 
-    def __eq__(self, other: _comparison_key):
+    def __eq__(self, other: object) -> bool:
         if not isinstance(other, self.__class__):
             return False
         return self._comparison_key() == other._comparison_key()
@@ -203,7 +203,8 @@ class Package:
         versions: list[Version] = []
         for entry in root.findall("atom:entry", namespaces):
             link = entry.find("atom:link", namespaces)
-            href = link.get("href")
+            if link is None or (href := link.get("href")) is None:
+                continue
             tag = href.split("/")[-1]
             versions.append(
                 Version(
@@ -248,6 +249,9 @@ class Package:
                 f"{self.latest_version.major}.{self.latest_version.minor}",
                 quote_mode="never",
             )
+
+            if self.next_version is None:
+                raise ValueError("PYTHON package requires a next_version")
 
             if self.next_version.suffix is None:
                 dotenv.set_key(
