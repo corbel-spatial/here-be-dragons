@@ -208,7 +208,125 @@ def test_shapely_and_pyproj_smoke_and_proj_cli(
     assert verify_image.check_pyproj_smoke().passed is True
     assert verify_image.check_tools_uv_pixi().passed is True
 
+    # Real `proj` CLI banner check against installed PROJ in dev environment
     import pyproj
 
     monkeypatch.setenv("EXPECTED_PROJ", str(pyproj.proj_version_str))
     assert verify_image.check_proj_version().passed is True
+
+
+def test_check_gil_state_gil_and_nogil(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXPECTED_GIL_DISABLED", "0")
+    with (
+        patch.object(verify_image.sysconfig, "get_config_var", return_value=0),
+        patch.object(
+            verify_image, "_probe_gil_enabled_after_import", return_value=True
+        ),
+    ):
+        res = verify_image.check_gil_state()
+    assert res.passed is True
+    assert "expected_gil_disabled=False" in res.detail
+
+    monkeypatch.setenv("EXPECTED_GIL_DISABLED", "1")
+
+    def fake_probe(mod: str | None, _env: dict[str, str]) -> bool:
+        if mod is None:
+            return False
+        return mod == "osgeo.gdal"
+
+    with (
+        patch.object(verify_image.sysconfig, "get_config_var", return_value=1),
+        patch.object(
+            verify_image, "_probe_gil_enabled_after_import", side_effect=fake_probe
+        ),
+    ):
+        res_nogil = verify_image.check_gil_state()
+    assert res_nogil.passed is True
+    assert "gil_reenabled_by=['osgeo.gdal']" in res_nogil.detail
+
+
+def test_probe_gil_enabled_helper() -> None:
+    assert verify_image._probe_gil_enabled_after_import("math", {"PATH": ""}) is True
+
+
+def test_check_ldd_links(tmp_path: Path) -> None:
+    fake_so = tmp_path / "libfoo.so.1"
+    fake_so.write_bytes(b"\x7fELF")
+
+    ok_proc = SimpleNamespace(
+        returncode=0,
+        stdout=f"{fake_so}:\n\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6\n",
+    )
+    with (
+        patch.object(verify_image.shutil, "which", return_value="/usr/bin/ldd"),
+        patch.object(verify_image.subprocess, "run", return_value=ok_proc),
+    ):
+        res_ok = verify_image.check_ldd_links(tmp_path)
+    assert res_ok.passed is True
+
+    bad_proc = SimpleNamespace(
+        returncode=0,
+        stdout=f"{fake_so}:\n\tlibmissing.so.9 => not found\n",
+    )
+    with (
+        patch.object(verify_image.shutil, "which", return_value="/usr/bin/ldd"),
+        patch.object(verify_image.subprocess, "run", return_value=bad_proc),
+    ):
+        res_bad = verify_image.check_ldd_links(tmp_path)
+    assert res_bad.passed is False
+    assert "libmissing.so.9 => not found" in res_bad.detail
+
+    with patch.object(verify_image.shutil, "which", return_value=None):
+        assert verify_image.check_ldd_links(tmp_path).passed is True
+
+
+def test_check_thread_safety_smoke(monkeypatch: pytest.MonkeyPatch) -> None:
+    compile(verify_image._THREAD_SMOKE_CODE, "<thread_smoke>", "exec")
+    monkeypatch.setenv("EXPECTED_GIL_DISABLED", "1")
+    ok_proc = SimpleNamespace(
+        returncode=0,
+        stdout='{"workers": 4, "total_ops": 80, "gil_enabled": false}\n',
+        stderr="",
+    )
+    with patch.object(verify_image.subprocess, "run", return_value=ok_proc) as m_run:
+        res_ok = verify_image.check_thread_safety_smoke()
+    assert res_ok.passed is True
+    assert m_run.call_args.kwargs["env"]["PYTHON_GIL"] == "0"
+    assert "forced_nogil=True" in res_ok.detail
+
+    fail_proc = SimpleNamespace(returncode=-11, stdout="", stderr="Segmentation fault")
+    with patch.object(verify_image.subprocess, "run", return_value=fail_proc):
+        res_fail = verify_image.check_thread_safety_smoke()
+    assert res_fail.passed is False
+    assert "exit=-11" in res_fail.detail
+
+
+def test_post_build_expected_env_variants(tmp_path: Path) -> None:
+    import test_post_build
+
+    env_file = tmp_path / "versions.env"
+    env_file.write_text(
+        "GEOS_VER=3.15.1\nPROJ_VER=9.9.1\n"
+        "GDAL_VER_LATEST=v3.13.4\nARROW_VER_LATEST=apache-arrow-27.0.0\n"
+        "PYTHON_VER_LATEST=v3.15.3\nLATEST_TAG_SHORT=3.15\n"
+        "GDAL_VER_NEXT=v3.14.0beta2\nARROW_VER_NEXT=apache-arrow-28.0.0.dev\n"
+        "PYTHON_VER_NEXT=main\nNEXT_TAG_SHORT=3.17\n"
+        "MARIMO_VER=0.26.1\n"
+    )
+    latest_env = test_post_build._expected_env_for_variant("latest", env_file)
+    assert latest_env["EXPECTED_PYTHON"] == "v3.15.3"
+    assert latest_env["EXPECTED_GIL_DISABLED"] == "0"
+
+    latest_nogil_env = test_post_build._expected_env_for_variant(
+        "latest-nogil", env_file
+    )
+    assert latest_nogil_env["EXPECTED_PYTHON"] == "v3.15.3"
+    assert latest_nogil_env["EXPECTED_GIL_DISABLED"] == "1"
+
+    next_nogil_env = test_post_build._expected_env_for_variant("next-nogil", env_file)
+    assert next_nogil_env["EXPECTED_PYTHON"] == "main"
+    assert next_nogil_env["EXPECTED_PYTHON_FALLBACK"] == "3.17"
+    assert next_nogil_env["EXPECTED_GIL_DISABLED"] == "1"
+
+    with pytest.raises(ValueError, match="not a Python image variant"):
+        test_post_build._expected_env_for_variant("base", env_file)

@@ -1,5 +1,6 @@
 import os
 
+import docker_ops
 import pytest
 
 
@@ -13,7 +14,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--variant",
         action="store",
-        choices=("latest", "next"),
+        choices=docker_ops.PYTHON_VARIANTS,
         default=os.environ.get("HBD_TEST_VARIANT", "latest"),
         help="Image variant whose expected versions are loaded from versions.env.",
     )

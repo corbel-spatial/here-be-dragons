@@ -5,9 +5,11 @@ reports every individual check as a separate pytest test case.
 
 Usage:
     pixi run test-latest
+    pixi run test-latest-nogil
     pixi run test-next
+    pixi run test-next-nogil
     pixi run -e dev pytest -o addopts="" -m post_build \
-        --image ghcr.io/corbel-spatial/here-be-dragons:latest --variant latest
+        --image ghcr.io/corbel-spatial/here-be-dragons:latest-nogil --variant latest-nogil
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import docker_ops
 import dotenv
 import pytest
 import verify_image
@@ -28,9 +31,18 @@ VERIFY_SCRIPT = REPO_ROOT / "scripts" / "verify_image.py"
 CHECK_NAMES = [name for name, _ in verify_image.ALL_CHECKS]
 
 
-def _expected_env_for_variant(variant: str) -> dict[str, str]:
-    vers = dotenv.dotenv_values(VERSIONS_ENV)
-    suffix = variant.upper()
+def _expected_env_for_variant(
+    variant: str,
+    versions_env: Path = VERSIONS_ENV,
+) -> dict[str, str]:
+    if variant not in docker_ops.TARGET_SPECS:
+        raise ValueError(f"Unknown variant {variant!r}")
+    spec = docker_ops.TARGET_SPECS[variant]
+    if spec.track is None:
+        raise ValueError(f"Target {variant!r} is not a Python image variant")
+
+    vers = dotenv.dotenv_values(versions_env)
+    suffix = spec.track
     return {
         "EXPECTED_GEOS": vers["GEOS_VER"] or "",
         "EXPECTED_PROJ": vers["PROJ_VER"] or "",
@@ -39,6 +51,7 @@ def _expected_env_for_variant(variant: str) -> dict[str, str]:
         "EXPECTED_PYTHON": vers[f"PYTHON_VER_{suffix}"] or "",
         "EXPECTED_PYTHON_FALLBACK": vers[f"{suffix}_TAG_SHORT"] or "",
         "EXPECTED_MARIMO": vers["MARIMO_VER"] or "",
+        "EXPECTED_GIL_DISABLED": "1" if spec.nogil else "0",
     }
 
 

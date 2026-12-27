@@ -9,6 +9,7 @@ Designed to run inside a built container in a single spin-up:
         -e EXPECTED_GDAL=v3.13.4 \
         -e EXPECTED_ARROW=apache-arrow-27.0.0 \
         -e EXPECTED_MARIMO=0.26.1 \
+        -e EXPECTED_GIL_DISABLED=0 \
         localhost/here-be-dragons:latest python - --json < scripts/verify_image.py
 
 Uses only the Python standard library at module level so it can also be imported
@@ -24,8 +25,10 @@ import math
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -56,6 +59,87 @@ OPTIONAL_PACKAGES = (
     "psycopg",
     "psycopg2",
 )
+
+_THREAD_SMOKE_CODE = """
+import concurrent.futures
+import json
+import math
+import os
+import sys
+import threading
+
+import geoarrow.pyarrow as ga
+import pyarrow as pa
+import pyproj
+from osgeo import gdal
+from shapely import geometry as geom
+
+gdal.UseExceptions()
+
+if os.environ.get("PYTHON_GIL") == "0":
+    gil_now = getattr(sys, "_is_gil_enabled", lambda: True)()
+    if gil_now:
+        raise RuntimeError("GIL remained enabled despite PYTHON_GIL=0")
+
+workers = 4
+iterations = 20
+barrier = threading.Barrier(workers)
+
+
+def worker(tid: int) -> int:
+    transformer = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
+    mem_drv = gdal.GetDriverByName("MEM")
+    barrier.wait(timeout=30)
+
+    for step in range(iterations):
+        cx = float(tid * 10 + step)
+        cy = float(tid * 5 + step)
+        circle = geom.Point(cx, cy).buffer(1.0)
+        clip = geom.box(cx - 1.0, cy - 1.0, cx + 1.0, cy + 1.0)
+        area = circle.intersection(clip).area
+        if not math.isclose(area, math.pi, rel_tol=1e-2):
+            raise AssertionError(f"Unexpected shapely area: {area}")
+
+        x, y = transformer.transform(-122.4194, 37.7749)
+        if not (
+            math.isclose(x, -13627665.27, rel_tol=1e-4)
+            and math.isclose(y, 4547675.35, rel_tol=1e-4)
+        ):
+            raise AssertionError(f"Unexpected pyproj coords: {(x, y)}")
+
+        fill_val = (tid + step) % 200 + 1
+        ds = mem_drv.Create("", 8, 8, 1, gdal.GDT_Byte)
+        band = ds.GetRasterBand(1)
+        band.Fill(fill_val)
+        stats = band.ComputeStatistics(False)
+        ds = None
+        if not (
+            math.isclose(stats[0], float(fill_val))
+            and math.isclose(stats[1], float(fill_val))
+        ):
+            raise AssertionError(f"Unexpected GDAL stats: {stats}")
+
+        wkb_arr = ga.as_wkb([f"POINT ({tid} {step})", f"POINT ({tid + 1} {step + 1})"])
+        tbl = pa.table({"id": [tid, tid + 1], "geom": wkb_arr})
+        if tbl.num_rows != 2:
+            raise AssertionError(f"Unexpected table rows: {tbl.num_rows}")
+
+    return iterations
+
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+    totals = list(pool.map(worker, range(workers)))
+
+print(
+    json.dumps(
+        {
+            "workers": workers,
+            "total_ops": sum(totals),
+            "gil_enabled": getattr(sys, "_is_gil_enabled", lambda: True)(),
+        }
+    )
+)
+"""
 
 
 @dataclass
@@ -160,6 +244,59 @@ def check_python_version() -> CheckResult:
     return CheckResult("python_version", passed, detail)
 
 
+def _probe_gil_enabled_after_import(
+    module_name: str | None,
+    env: dict[str, str],
+) -> bool:
+    code = (
+        "import sys\n"
+        if module_name is None
+        else f"import importlib, sys; importlib.import_module({module_name!r})\n"
+    ) + "print('1' if getattr(sys, '_is_gil_enabled', lambda: True)() else '0')"
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout.strip().splitlines()[-1] == "1"
+
+
+def check_gil_state() -> CheckResult:
+    """Verify CPython GIL build config and report any extension re-enabling the GIL."""
+    expected_disabled = os.environ.get("EXPECTED_GIL_DISABLED", "0").strip() == "1"
+    py_gil_disabled = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+
+    probe_env = {k: v for k, v in os.environ.items() if k != "PYTHON_GIL"}
+    probe_env.setdefault("MPLCONFIGDIR", "/tmp/mpl")
+    initial_gil_enabled = _probe_gil_enabled_after_import(None, probe_env)
+
+    if not expected_disabled:
+        passed = (not py_gil_disabled) and initial_gil_enabled
+        detail = (
+            f"expected_gil_disabled=False, Py_GIL_DISABLED={py_gil_disabled}, "
+            f"initial_gil_enabled={initial_gil_enabled}"
+        )
+        return CheckResult("gil_state", passed, detail)
+
+    reenabled_by: list[str] = []
+    if py_gil_disabled and not initial_gil_enabled:
+        for mod in REQUIRED_PACKAGES:
+            try:
+                if _probe_gil_enabled_after_import(mod, probe_env):
+                    reenabled_by.append(mod)
+            except subprocess.CalledProcessError as exc:
+                reenabled_by.append(f"{mod} (exit={exc.returncode})")
+
+    passed = py_gil_disabled and (not initial_gil_enabled)
+    detail = (
+        f"expected_gil_disabled=True, Py_GIL_DISABLED={py_gil_disabled}, "
+        f"initial_gil_enabled={initial_gil_enabled}, gil_reenabled_by={reenabled_by}"
+    )
+    return CheckResult("gil_state", passed, detail)
+
+
 def check_geos_version() -> CheckResult:
     expected = os.environ.get("EXPECTED_GEOS", "")
     cli_ver = _run_cmd(["geos-config", "--version"])
@@ -224,6 +361,49 @@ def check_marimo_version() -> CheckResult:
         "marimo_version",
         passed,
         f"expected={expected!r}, cli={cli_ver}, marimo={py_ver}",
+    )
+
+
+def check_ldd_links(lib_root: Path = Path("/usr/local/lib")) -> CheckResult:
+    """Scan shared libraries under ``lib_root`` for broken dynamic links."""
+    ldd_bin = shutil.which("ldd")
+    if ldd_bin is None or not lib_root.is_dir():
+        return CheckResult(
+            "ldd_links",
+            True,
+            f"skipped (ldd={ldd_bin is not None}, dir_exists={lib_root.is_dir()})",
+        )
+
+    so_files = [
+        str(p)
+        for p in lib_root.rglob("*.so*")
+        if p.is_file() and not p.is_symlink() and not p.name.endswith(".debug")
+    ]
+    if not so_files:
+        return CheckResult("ldd_links", True, f"checked=0 under {lib_root}")
+
+    missing: list[str] = []
+    batch_size = 64
+    for idx in range(0, len(so_files), batch_size):
+        batch = so_files[idx : idx + batch_size]
+        proc = subprocess.run(
+            [ldd_bin, *batch],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        current_obj = batch[0]
+        for line in proc.stdout.splitlines():
+            stripped = line.strip()
+            if line.endswith(":") and not line.startswith("\t"):
+                current_obj = stripped.rstrip(":")
+            elif "not found" in stripped:
+                missing.append(f"{current_obj}: {stripped}")
+
+    return CheckResult(
+        "ldd_links",
+        len(missing) == 0,
+        f"checked={len(so_files)}, missing={missing[:10]}",
     )
 
 
@@ -364,6 +544,44 @@ def check_geoarrow_smoke() -> CheckResult:
     )
 
 
+def check_thread_safety_smoke() -> CheckResult:
+    """Run barrier-synchronized multi-threaded GEOS/PROJ/GDAL/Arrow operations.
+
+    Forces ``PYTHON_GIL=0`` when ``EXPECTED_GIL_DISABLED=1`` so free-threaded
+    variants execute genuinely lock-free even if a SWIG/C extension lacks
+    ``Py_MOD_GIL_NOT_USED``.
+    """
+    expected_disabled = os.environ.get("EXPECTED_GIL_DISABLED", "0").strip() == "1"
+    child_env = os.environ.copy()
+    child_env.setdefault("MPLCONFIGDIR", "/tmp/mpl")
+    if expected_disabled:
+        child_env["PYTHON_GIL"] = "0"
+
+    proc = subprocess.run(
+        [sys.executable, "-c", _THREAD_SMOKE_CODE],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip()
+        return CheckResult(
+            "thread_safety_smoke",
+            False,
+            f"exit={proc.returncode}, error={err}",
+        )
+
+    last_line = proc.stdout.strip().splitlines()[-1]
+    summary = json.loads(last_line)
+    return CheckResult(
+        "thread_safety_smoke",
+        True,
+        f"workers={summary['workers']}, total_ops={summary['total_ops']}, "
+        f"gil_enabled={summary['gil_enabled']}, forced_nogil={expected_disabled}",
+    )
+
+
 def check_tools_uv_pixi() -> CheckResult:
     uv_ver = _run_cmd(["uv", "--version"])
     pixi_ver = _run_cmd(["pixi", "--version"])
@@ -385,17 +603,20 @@ def check_runtime_env() -> CheckResult:
 
 ALL_CHECKS: tuple[tuple[str, Callable[[], CheckResult]], ...] = (
     ("python_version", check_python_version),
+    ("gil_state", check_gil_state),
     ("geos_version", check_geos_version),
     ("proj_version", check_proj_version),
     ("gdal_version", check_gdal_version),
     ("arrow_version", check_arrow_version),
     ("marimo_version", check_marimo_version),
+    ("ldd_links", check_ldd_links),
     ("core_imports", check_core_imports),
     ("shapely_smoke", check_shapely_smoke),
     ("pyproj_smoke", check_pyproj_smoke),
     ("gdal_smoke", check_gdal_smoke),
     ("geopandas_io_smoke", check_geopandas_io_smoke),
     ("geoarrow_smoke", check_geoarrow_smoke),
+    ("thread_safety_smoke", check_thread_safety_smoke),
     ("tools_uv_pixi", check_tools_uv_pixi),
     ("runtime_env", check_runtime_env),
 )
