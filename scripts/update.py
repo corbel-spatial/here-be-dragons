@@ -79,9 +79,10 @@ class Version:
         self.major = sver["major"]
         self.minor = sver["minor"]
         self.patch = sver["patch"]
-        assert self.__str__() == s_init, ValueError(
-            f"Version parts ({self.__repr__()}) should compose input string '{s_init}'"
-        )
+        if str(self) != s_init:
+            raise ValueError(
+                f"Version parts ({self!r}) should compose input string '{s_init}'"
+            )
 
     def __str__(self) -> str:
         return f"{self.prefix}{self.major}.{self.minor}.{self.patch}{self.suffix_sep}{self.suffix}".replace(
