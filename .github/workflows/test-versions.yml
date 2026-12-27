@@ -159,8 +159,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CURRENT_RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
-          echo "Looking for previous runs of '${{ github.workflow }}' for commit '${{ github.event.workflow_run.head_sha || github.sha }}'..."
+          echo "Looking for previous runs of '${{ github.workflow }}' for commit '$SHA'..."
           
           RUN_IDS=$(gh run list \
             --repo "${{ github.repository }}" \
