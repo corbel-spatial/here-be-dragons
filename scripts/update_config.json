@@ -4,17 +4,8 @@
     "nice_name": "Arrow",
     "repo_url": "https://github.com/apache/arrow",
     "prefix": "apache-arrow-",
-    "build_suffixes": null,
-    "prerelease_suffixes": [
-      ".dev",
-      "-rc0",
-      "-rc1",
-      "-rc2",
-      "-rc3",
-      "-rc4",
-      "-rc5",
-      "-rc6"
-    ],
+    "build_pattern": null,
+    "prerelease_pattern": "^(?:\\.dev|-rc\\d+)$",
     "next": true
   },
   "GDAL": {
@@ -22,18 +13,8 @@
     "nice_name": "GDAL",
     "repo_url": "https://github.com/OSGeo/gdal",
     "prefix": "v",
-    "build_suffixes": [
-      "-r1"
-    ],
-    "prerelease_suffixes": [
-      "beta0",
-      "beta1",
-      "beta2",
-      "rc0",
-      "RC1",
-      "RC2",
-      "RC3"
-    ],
+    "build_pattern": "^-r\\d+$",
+    "prerelease_pattern": "^(?:alpha\\d+|beta\\d+|rc\\d+|RC\\d+)$",
     "next": true
   },
   "GEOS": {
@@ -41,16 +22,8 @@
     "nice_name": "GEOS",
     "repo_url": "https://github.com/libgeos/geos",
     "prefix": null,
-    "build_suffixes": null,
-    "prerelease_suffixes": [
-      "beta1",
-      "beta2",
-      "beta3",
-      "rc0",
-      "rc1",
-      "rc2",
-      "rc3"
-    ],
+    "build_pattern": null,
+    "prerelease_pattern": "^(?:alpha\\d+|beta\\d+|rc\\d+|RC\\d+)$",
     "next": false
   },
   "MARIMO": {
@@ -58,8 +31,8 @@
     "nice_name": "marimo",
     "repo_url": "https://github.com/marimo-team/marimo",
     "prefix": null,
-    "build_suffixes": null,
-    "prerelease_suffixes": null,
+    "build_pattern": null,
+    "prerelease_pattern": null,
     "next": false
   },
   "PROJ": {
@@ -67,12 +40,8 @@
     "nice_name": "PROJ",
     "repo_url": "https://github.com/OSGeo/PROJ",
     "prefix": null,
-    "build_suffixes": [
-      "-1"
-    ],
-    "prerelease_suffixes": [
-      "RC1"
-    ],
+    "build_pattern": "^-\\d+$",
+    "prerelease_pattern": "^(?:alpha\\d+|beta\\d+|rc\\d+|RC\\d+)$",
     "next": false
   },
   "PYTHON": {
@@ -80,24 +49,8 @@
     "nice_name": "Python",
     "repo_url": "https://github.com/python/cpython",
     "prefix": "v",
-    "build_suffixes": null,
-    "prerelease_suffixes": [
-      "a1",
-      "a2",
-      "a3",
-      "a4",
-      "a5",
-      "a6",
-      "a7",
-      "a8",
-      "b1",
-      "b2",
-      "b3",
-      "b4",
-      "rc1",
-      "rc2",
-      "rc3"
-    ],
+    "build_pattern": null,
+    "prerelease_pattern": "^(?:a\\d+|b\\d+|rc\\d+)$",
     "next": true
   }
 }
