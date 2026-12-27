@@ -130,6 +130,70 @@ def test_create_manifests_executes_commands(tmp_path: Path) -> None:
     assert mock_run.call_count == 4
 
 
+def test_build_image_prod_push_passes_env(tmp_path: Path) -> None:
+    env_file = tmp_path / "versions.env"
+    env_file.write_text("GEOS_VER=3.15.1\nPROJ_VER=9.9.1\n")
+
+    with patch("docker_ops.subprocess.run") as mock_run:
+        cmd = docker_ops.build_image(
+            "base",
+            prod=True,
+            push=True,
+            namespace="ghcr.io/corbel-spatial/",
+            arch="amd64",
+            parallel=4,
+            versions_env=env_file,
+            docker_dir=tmp_path,
+            dry_run=False,
+        )
+
+    assert cmd == [
+        "docker",
+        "buildx",
+        "bake",
+        "-f",
+        "docker-compose.yml",
+        "-f",
+        "docker-compose.prod.yml",
+        "--push",
+        "base",
+    ]
+    mock_run.assert_called_once()
+    kwargs = mock_run.call_args.kwargs
+    assert kwargs["cwd"] == tmp_path
+    assert kwargs["env"]["GEOS_VER"] == "3.15.1"
+    assert kwargs["env"]["PROJ_VER"] == "9.9.1"
+    assert kwargs["env"]["NAMESPACE"] == "ghcr.io/corbel-spatial/"
+    assert kwargs["env"]["ARCH_SUFFIX"] == "-amd64"
+    assert kwargs["env"]["PARALLEL"] == "4"
+
+
+def test_build_image_local_dry_run(tmp_path: Path) -> None:
+    env_file = tmp_path / "versions.env"
+    env_file.write_text("GEOS_VER=3.15.1\n")
+
+    with patch("docker_ops.subprocess.run") as mock_run:
+        cmd = docker_ops.build_image(
+            "latest",
+            versions_env=env_file,
+            dry_run=True,
+        )
+
+    mock_run.assert_not_called()
+    assert cmd == [
+        "docker",
+        "buildx",
+        "bake",
+        "-f",
+        "docker-compose.yml",
+        "--load",
+        "latest",
+    ]
+
+    with pytest.raises(ValueError, match="Unknown build target"):
+        docker_ops.build_image("invalid", versions_env=env_file, dry_run=True)
+
+
 def test_main_respects_act_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("ACT", "true")
     env_file = tmp_path / "versions.env"

@@ -30,46 +30,23 @@ jobs:
     steps:
       # https://github.com/actions/checkout
       - uses: actions/checkout@v7
-      - name: Load versions
-        run: |
-          set -a; source versions.env; set +a
-          echo "ARROW_VER_NEXT=$ARROW_VER_NEXT" >> $GITHUB_ENV
-          echo "GDAL_VER_NEXT=$GDAL_VER_NEXT" >> $GITHUB_ENV
-          echo "MARIMO_VER=$MARIMO_VER" >> $GITHUB_ENV
-          echo "PYTHON_VER_NEXT=$PYTHON_VER_NEXT" >> $GITHUB_ENV
-          echo "NEXT_TAG=$NEXT_TAG" >> $GITHUB_ENV
-          echo "NEXT_TAG_SHORT=$NEXT_TAG_SHORT" >> $GITHUB_ENV
       # https://github.com/docker/setup-buildx-action
       - uses: docker/setup-buildx-action@v4
       # https://github.com/docker/login-action
       - uses: docker/login-action@v4
+        if: ${{ !env.ACT }}
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Wait for base image to be available
         run: python3 scripts/docker_ops.py wait-image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:base${{ matrix.suffix }}"
-      # https://github.com/docker/build-push-action
-      - uses: docker/build-push-action@v7
-        with:
-          context: ./docker
-          file: ./docker/build.Dockerfile
-          push: true
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-next${{ matrix.suffix }}
-          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-next${{ matrix.suffix }},mode=max
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:next${{ matrix.suffix }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:experimental${{ matrix.suffix }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:py${{ env.NEXT_TAG }}${{ matrix.suffix }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:py${{ env.NEXT_TAG_SHORT }}${{ matrix.suffix }}
-          build-args: |
-            BASE_IMAGE_TAG=base${{ matrix.suffix }}
-            ARROW_VER=${{ env.ARROW_VER_NEXT }}
-            GDAL_VER=${{ env.GDAL_VER_NEXT }}
-            MARIMO_VER=${{ env.MARIMO_VER }}
-            PARALLEL=8
-            PYTHON_VER=${{ env.PYTHON_VER_NEXT }}
-            NAMESPACE=${{ env.REGISTRY }}/corbel-spatial/
+      - name: Build and push next image
+        run: >
+          python3 scripts/docker_ops.py build next
+          --prod --push
+          --namespace "${{ env.REGISTRY }}/corbel-spatial/"
+          --arch "${{ matrix.arch }}"
 
   build-next-manifest:
     needs: build-next-matrix
@@ -86,6 +63,7 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       # https://github.com/docker/login-action
       - uses: docker/login-action@v4
+        if: ${{ !env.ACT }}
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
