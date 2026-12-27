@@ -44,5 +44,9 @@ tasks = { "docs" = "make -C docs html" }
 test = "pytest ./tests"
 cov = "pytest --cov=./scripts --cov-report=term-missing"
 lint = "ruff check --fix && ruff format"
+lint-check = "ruff check && ruff format --check"
 typecheck = "ty check"
-act = "act"
+marimo-check = "marimo check docker/here-be-dragons.py"
+check = { depends-on = ["lint-check", "typecheck", "test", "marimo-check"] }
+act = "act pull_request -W .github/workflows/ci.yml"
+gate = { depends-on = ["check", "act"] }
