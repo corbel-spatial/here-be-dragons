@@ -23,46 +23,8 @@ jobs:
         id: evaluate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "Manual trigger detected. Proceeding to tests."
-            echo "run_tests=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          echo "Evaluating build statuses for commit: $SHA"
-
-          get_run_data() {
-            gh run list --repo "${{ github.repository }}" --workflow "$1" --commit "$SHA" --json status,conclusion -q '.[0]'
-          }
-
-          LATEST_JSON=$(get_run_data "Build Latest Image")
-          NEXT_JSON=$(get_run_data "Build Next Image")
-
-          LATEST_STATUS=$(echo "$LATEST_JSON" | jq -r '.status // "null"')
-          LATEST_CONCLUSION=$(echo "$LATEST_JSON" | jq -r '.conclusion // "null"')
-          
-          NEXT_STATUS=$(echo "$NEXT_JSON" | jq -r '.status // "null"')
-          NEXT_CONCLUSION=$(echo "$NEXT_JSON" | jq -r '.conclusion // "null"')
-
-          echo "Build Latest Image -> Status: $LATEST_STATUS, Conclusion: $LATEST_CONCLUSION"
-          echo "Build Next Image   -> Status: $NEXT_STATUS, Conclusion: $NEXT_CONCLUSION"
-
-          if [[ "$LATEST_CONCLUSION" =~ ^(failure|cancelled|startup_failure)$ ]] || [[ "$NEXT_CONCLUSION" =~ ^(failure|cancelled|startup_failure)$ ]]; then
-             echo "A dependent workflow failed. Aborting tests."
-             echo "run_tests=false" >> "$GITHUB_OUTPUT"
-             exit 0
-          fi
-
-          if [[ "$LATEST_STATUS" =~ ^(in_progress|queued)$ ]] || [[ "$NEXT_STATUS" =~ ^(in_progress|queued)$ ]]; then
-             echo "A dependent workflow is still running. Skipping tests for now."
-             echo "run_tests=false" >> "$GITHUB_OUTPUT"
-             exit 0
-          fi
-
-          echo "All triggered workflows completed successfully. Proceeding with tests."
-          echo "run_tests=true" >> "$GITHUB_OUTPUT"
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: python3 scripts/gh_ops.py eval-builds
 
       - name: Setup Pixi
         if: steps.evaluate.outputs.run_tests == 'true'
@@ -111,29 +73,5 @@ jobs:
         if: always() && steps.evaluate.outputs.run_tests == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CURRENT_RUN_ID: ${{ github.run_id }}
           SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-        run: |
-          echo "Looking for previous runs of '${{ github.workflow }}' for commit '$SHA'..."
-          
-          RUN_IDS=$(gh run list \
-            --repo "${{ github.repository }}" \
-            --workflow "${{ github.workflow }}" \
-            --commit "$SHA" \
-            --json databaseId -q '.[].databaseId')
-          
-          if [ -z "$RUN_IDS" ]; then
-            echo "No runs found for this commit."
-            exit 0
-          fi
-
-          for RUN_ID in $RUN_IDS; do
-            if [ "$RUN_ID" != "$CURRENT_RUN_ID" ]; then
-              echo "Found orphaned run: $RUN_ID. Deleting..."
-              gh api \
-                --method DELETE \
-                -H "Accept: application/vnd.github+json" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                "/repos/${{ github.repository }}/actions/runs/$RUN_ID"
-            fi
-          done
+        run: python3 scripts/gh_ops.py cleanup-orphans
