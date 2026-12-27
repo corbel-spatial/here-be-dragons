@@ -44,7 +44,13 @@ def test_parse_configs_vers(configs, vers) -> None:
 
 
 @pytest.mark.parametrize("name", PKG_NAMES)
-@pytest.mark.parametrize("out_path", (Path("./tests/data/atoms"), "tmp_path"))
+@pytest.mark.parametrize(
+    "out_path",
+    (
+        Path("./tests/data/atoms"),
+        pytest.param("tmp_path", marks=pytest.mark.network),
+    ),
+)
 def test_fetch_tags(name, configs, out_path, request) -> None:
     if out_path == "tmp_path":
         out_path = request.getfixturevalue("tmp_path")
@@ -135,8 +141,13 @@ def test_package_refresh_updates(configs, vers, tmp_path) -> None:
 
     pkg2 = update.Package(config=configs["MARIMO"], vers=vers)
     pkg2.refresh(out_path=Path("./tests/data/atoms"))
-    pkg2.refresh()
     pkg2.write_env(tmp_path / "test.env")
+
+
+@pytest.mark.network
+def test_package_refresh_live(configs, vers) -> None:
+    pkg = update.Package(config=configs["MARIMO"], vers=vers)
+    pkg.refresh()
 
 
 def test_python_write_env(configs, vers, tmp_path) -> None:

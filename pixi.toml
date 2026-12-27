@@ -42,6 +42,7 @@ tasks = { "docs" = "make -C docs html" }
 
 [feature.dev.tasks]
 test = "pytest ./tests"
+test-network = "pytest -o addopts='' -m network ./tests"
 cov = "pytest --cov=./scripts --cov-report=term-missing"
 lint = "ruff check --fix && ruff format"
 lint-check = "ruff check && ruff format --check"

@@ -6,3 +6,10 @@ testpaths = [
 pythonpath = [
     "./scripts"
 ]
+markers = [
+    "network: tests that require live network access (skipped by default)",
+]
+addopts = [
+    "-m",
+    "not network",
+]

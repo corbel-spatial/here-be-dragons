@@ -26,6 +26,10 @@ jobs:
       - name: Run code checks (lint, typecheck, tests, notebook)
         run: pixi run check
 
+      - name: Run network tests
+        if: ${{ !env.ACT }}
+        run: pixi run test-network
+
       - name: Validate Docker Compose configuration
         run: |
           docker compose --project-directory docker --env-file versions.env config -q
