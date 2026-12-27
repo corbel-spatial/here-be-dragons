@@ -48,14 +48,14 @@ def image_report(request: pytest.FixtureRequest) -> dict[str, dict[str, Any]]:
     variant: str = request.config.getoption("--variant")
     env_vars = _expected_env_for_variant(variant)
 
-    cmd = ["docker", "run", "--rm", "-i"]
+    cmd = ["docker", "run", "--rm", "-i", "-e", "MPLCONFIGDIR=/tmp/mpl"]
     for key, val in env_vars.items():
         cmd.extend(["-e", f"{key}={val}"])
     cmd.extend([image, "python", "-", "--json"])
 
     proc = subprocess.run(
         cmd,
-        input=VERIFY_SCRIPT.read_text(),
+        input=VERIFY_SCRIPT.read_text(encoding="utf-8"),
         capture_output=True,
         text=True,
         check=False,
@@ -67,7 +67,14 @@ def image_report(request: pytest.FixtureRequest) -> dict[str, dict[str, Any]]:
             f"stderr:\n{proc.stderr}"
         )
 
-    payload = json.loads(proc.stdout)
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        pytest.fail(
+            f"Container {image!r} emitted invalid JSON ({exc}, exit={proc.returncode}).\n"
+            f"stdout:\n{proc.stdout}\n"
+            f"stderr:\n{proc.stderr}"
+        )
     return {item["name"]: item for item in payload["checks"]}
 
 

@@ -92,6 +92,12 @@ def _canonicalize_prerelease(version: str) -> str:
     return v
 
 
+def _contains_version_token(haystack: str, needle: str) -> bool:
+    """Return True if ``needle`` appears in ``haystack`` on clean version boundaries."""
+    pattern = rf"(?<!\d){re.escape(needle)}(?!\d|-?(?:a|alpha|b|beta|rc)\d)"
+    return bool(re.search(pattern, haystack, flags=re.IGNORECASE))
+
+
 def version_matches(
     actual: str,
     expected_raw: str,
@@ -109,15 +115,19 @@ def version_matches(
         return False
 
     if core_only:
-        match = re.search(r"\d+\.\d+\.\d+", expected)
-        if not match:
+        expected_core = re.search(r"\d+\.\d+\.\d+", expected)
+        actual_core = re.search(r"\d+\.\d+\.\d+", actual)
+        if not expected_core or not actual_core:
             return False
-        return match.group(0) in actual
+        return expected_core.group(0) == actual_core.group(0)
 
-    if expected in actual:
+    if _contains_version_token(actual, expected):
         return True
 
-    return _canonicalize_prerelease(expected) in _canonicalize_prerelease(actual)
+    return _contains_version_token(
+        _canonicalize_prerelease(actual),
+        _canonicalize_prerelease(expected),
+    )
 
 
 def _run_cmd(cmd: list[str]) -> str:
@@ -165,14 +175,14 @@ def check_geos_version() -> CheckResult:
 
 def check_proj_version() -> CheckResult:
     expected = os.environ.get("EXPECTED_PROJ", "")
-    cli_ver = _run_cmd(["projinfo"]).splitlines()[0]
+    cli_ver = _run_cmd(["proj"]).splitlines()[0]
     pyproj = importlib.import_module("pyproj")
     py_ver = str(pyproj.proj_version_str)
     passed = version_matches(cli_ver, expected) and version_matches(py_ver, expected)
     return CheckResult(
         "proj_version",
         passed,
-        f"expected={expected!r}, projinfo={cli_ver}, pyproj={py_ver}",
+        f"expected={expected!r}, proj={cli_ver}, pyproj={py_ver}",
     )
 
 
