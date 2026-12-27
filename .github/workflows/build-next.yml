@@ -48,27 +48,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Wait for base image to be available
-        run: |
-          REGISTRY="${{ env.REGISTRY }}"
-          IMAGE_NAME="${{ env.IMAGE_NAME }}"
-          BASE_IMAGE="${REGISTRY}/${IMAGE_NAME}:base${{ matrix.suffix }}"
-          
-          echo "Waiting for base image: ${BASE_IMAGE}"
-          MAX_RETRIES=60
-          RETRY_DELAY=5
-          
-          for i in $(seq 1 $MAX_RETRIES); do
-            if docker pull "${BASE_IMAGE}" &>/dev/null; then
-              echo "✅ Base image available. Proceeding with build."
-              exit 0
-            fi
-            if [ $i -eq $MAX_RETRIES ]; then
-              echo "❌ Timeout waiting for base image after $(($MAX_RETRIES * $RETRY_DELAY))s"
-              exit 1
-            fi
-            echo "Attempt $i/$MAX_RETRIES: Base image not yet available. Waiting..."
-            sleep $RETRY_DELAY
-          done
+        run: python3 scripts/docker_ops.py wait-image "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:base${{ matrix.suffix }}"
       # https://github.com/docker/build-push-action
       - uses: docker/build-push-action@v7
         with:
@@ -110,21 +90,5 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Load versions
-        run: |
-          set -a; source versions.env; set +a
-          echo "NEXT_TAG=$NEXT_TAG" >> $GITHUB_ENV
-          echo "NEXT_TAG_SHORT=$NEXT_TAG_SHORT" >> $GITHUB_ENV
       - name: Create and push multi-arch manifests
-        run: |
-          REGISTRY="${{ env.REGISTRY }}"
-          IMAGE_NAME="${{ env.IMAGE_NAME }}"
-          AMD64="${REGISTRY}/${IMAGE_NAME}:next-amd64"
-          ARM64="${REGISTRY}/${IMAGE_NAME}:next-arm64"
-          
-          # Create manifests for all tags: next, experimental, and version-specific tags
-          for TAG in next experimental py${{ env.NEXT_TAG }} py${{ env.NEXT_TAG_SHORT }}; do
-            echo "Creating manifest for ${TAG}..."
-            docker buildx imagetools create -t "${REGISTRY}/${IMAGE_NAME}:${TAG}" "${AMD64}" "${ARM64}"
-            echo "✅ Created manifest for ${TAG}"
-          done
+        run: python3 scripts/docker_ops.py create-manifests "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}" next
