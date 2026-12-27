@@ -89,6 +89,7 @@ jobs:
             if [ "$6" = "main" ]; then
               EXPECTED_PYTHON="$7"
             fi
+            local EXPECTED_MARIMO=$(echo "$8" | sed 's/^[a-zA-Z-]*//')
 
             echo "========================================"
             echo "Testing Image: $IMAGE"
@@ -100,6 +101,7 @@ jobs:
               -e EXPECTED_GDAL="$EXPECTED_GDAL" \
               -e EXPECTED_ARROW="$EXPECTED_ARROW" \
               -e EXPECTED_PYTHON="$EXPECTED_PYTHON" \
+              -e EXPECTED_MARIMO="$EXPECTED_MARIMO" \
               "$IMAGE" bash << 'EOF'
           
             CONTAINER_FAILED=0
@@ -136,14 +138,21 @@ jobs:
             PY_ARROW=$(python -c "import pyarrow; print(pyarrow.__version__)")
             CPP_ARROW=$(python -c "import pyarrow; print(pyarrow.cpp_version)")
             
-            # try to handle Arrow's messy version naming
-            PY_ARROW=${PY_ARROW:0:6}
-            CPP_ARROW=${CPP_ARROW:0:6}
-            EXPECTED_ARROW=${EXPECTED_ARROW:0:6}
+            # Extract major.minor.patch core to handle Arrow's dev/SNAPSHOT suffixes
+            PY_ARROW_CORE=$(echo "$PY_ARROW" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
+            CPP_ARROW_CORE=$(echo "$CPP_ARROW" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
+            EXPECTED_ARROW_CORE=$(echo "$EXPECTED_ARROW" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
             
-            if [[ "$PY_ARROW" != *"$EXPECTED_ARROW"* ]]; then echo "❌ Python Arrow failed: expected $EXPECTED_ARROW, got $PY_ARROW"; CONTAINER_FAILED=1; fi
-            if [[ "$CPP_ARROW" != *"$EXPECTED_ARROW"* ]]; then echo "❌ C++ Arrow failed: expected $EXPECTED_ARROW, got $CPP_ARROW"; CONTAINER_FAILED=1; fi
-            if [[ "$PY_ARROW" == *"$EXPECTED_ARROW"* && "$CPP_ARROW" == *"$EXPECTED_ARROW"* ]]; then echo "✅ Arrow verified (Python: $PY_ARROW, Bundled C++: $CPP_ARROW)"; fi
+            if [ -z "$EXPECTED_ARROW_CORE" ] || [ "$PY_ARROW_CORE" != "$EXPECTED_ARROW_CORE" ]; then echo "❌ Python Arrow failed: expected $EXPECTED_ARROW_CORE, got $PY_ARROW"; CONTAINER_FAILED=1; fi
+            if [ -z "$EXPECTED_ARROW_CORE" ] || [ "$CPP_ARROW_CORE" != "$EXPECTED_ARROW_CORE" ]; then echo "❌ C++ Arrow failed: expected $EXPECTED_ARROW_CORE, got $CPP_ARROW"; CONTAINER_FAILED=1; fi
+            if [ -n "$EXPECTED_ARROW_CORE" ] && [ "$PY_ARROW_CORE" = "$EXPECTED_ARROW_CORE" ] && [ "$CPP_ARROW_CORE" = "$EXPECTED_ARROW_CORE" ]; then echo "✅ Arrow verified (Python: $PY_ARROW, Bundled C++: $CPP_ARROW)"; fi
+
+            BASH_MARIMO=$(marimo --version)
+            PY_MARIMO=$(python -c "import marimo; print(marimo.__version__)")
+            if [[ "$BASH_MARIMO" != *"$EXPECTED_MARIMO"* ]]; then echo "❌ Bash marimo failed: expected $EXPECTED_MARIMO, got $BASH_MARIMO"; CONTAINER_FAILED=1; fi
+            if [[ "$PY_MARIMO" != *"$EXPECTED_MARIMO"* ]]; then echo "❌ Python marimo failed: expected $EXPECTED_MARIMO, got $PY_MARIMO"; CONTAINER_FAILED=1; fi
+            if [[ "$BASH_MARIMO" == *"$EXPECTED_MARIMO"* && "$PY_MARIMO" == *"$EXPECTED_MARIMO"* ]]; then echo "✅ marimo verified (Bash: $BASH_MARIMO, Python: $PY_MARIMO)"; fi
+
             if [ "$CONTAINER_FAILED" -ne 0 ]; then exit 1; fi
           EOF
           }
@@ -151,8 +160,8 @@ jobs:
           OVERALL_FAILED=0
 
           # Execute tests (the || captures the exit 1 from the container without stopping the script immediately)
-          test_image "$IMAGE_LATEST" "$GEOS_VER" "$PROJ_VER" "$GDAL_VER_LATEST" "$ARROW_VER_LATEST" "$PYTHON_VER_LATEST" "$LATEST_TAG_SHORT" || OVERALL_FAILED=1
-          test_image "$IMAGE_NEXT" "$GEOS_VER" "$PROJ_VER" "$GDAL_VER_NEXT" "$ARROW_VER_NEXT" "$PYTHON_VER_NEXT" "$NEXT_TAG_SHORT" || OVERALL_FAILED=1
+          test_image "$IMAGE_LATEST" "$GEOS_VER" "$PROJ_VER" "$GDAL_VER_LATEST" "$ARROW_VER_LATEST" "$PYTHON_VER_LATEST" "$LATEST_TAG_SHORT" "$MARIMO_VER" || OVERALL_FAILED=1
+          test_image "$IMAGE_NEXT" "$GEOS_VER" "$PROJ_VER" "$GDAL_VER_NEXT" "$ARROW_VER_NEXT" "$PYTHON_VER_NEXT" "$NEXT_TAG_SHORT" "$MARIMO_VER" || OVERALL_FAILED=1
 
           echo "========================================"
           if [ "$OVERALL_FAILED" -ne 0 ]; then
