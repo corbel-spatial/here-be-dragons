@@ -121,7 +121,7 @@ jobs:
             PY_GEOS=$(python -c "import shapely; print(shapely.geos_version_string)")
             if [[ "$BASH_GEOS" != *"$EXPECTED_GEOS"* ]]; then echo "❌ Bash GEOS failed: expected $EXPECTED_GEOS, got $BASH_GEOS"; CONTAINER_FAILED=1; fi
             if [[ "$PY_GEOS" != *"$EXPECTED_GEOS"* ]]; then echo "❌ Python GEOS failed: expected $EXPECTED_GEOS, got $PY_GEOS"; CONTAINER_FAILED=1; fi
-            if [ "$CONTAINER_FAILED" -eq 0 ]; then echo "✅ GEOS verified (Bash: $BASH_GEOS, Python: $PY_GEOS)"; fi
+            if [[ "$BASH_GEOS" == *"$EXPECTED_GEOS"* && "$PY_GEOS" == *"$EXPECTED_GEOS"* ]]; then echo "✅ GEOS verified (Bash: $BASH_GEOS, Python: $PY_GEOS)"; fi
 
             BASH_PROJ=$(projinfo 2>&1 | head -n 1)
             PY_PROJ=$(python -c "import pyproj; print(pyproj.proj_version_str)")
