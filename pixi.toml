@@ -43,6 +43,8 @@ tasks = { "docs" = "make -C docs html" }
 [feature.dev.tasks]
 test = "pytest ./tests"
 test-network = "pytest -o addopts='' -m network ./tests"
+test-latest = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest --variant latest ./tests/test_post_build.py"
+test-next = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next --variant next ./tests/test_post_build.py"
 cov = "pytest --cov=./scripts --cov-report=term-missing"
 lint = "ruff check --fix && ruff format"
 lint-check = "ruff check && ruff format --check"

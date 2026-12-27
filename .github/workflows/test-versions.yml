@@ -64,112 +64,48 @@ jobs:
           echo "All triggered workflows completed successfully. Proceeding with tests."
           echo "run_tests=true" >> "$GITHUB_OUTPUT"
 
-      - name: Assert Image Versions (Bash & Python)
+      - name: Setup Pixi
+        if: steps.evaluate.outputs.run_tests == 'true'
+        # https://github.com/prefix-dev/setup-pixi
+        uses: prefix-dev/setup-pixi@v0.11.2
+        with:
+          pixi-version: v0.87.0
+          environments: dev
+          cache: true
+
+      - name: Pull and Test Images
         if: steps.evaluate.outputs.run_tests == 'true'
         run: |
-          set -a; source versions.env; set +a
-          
-          IMAGE_LATEST="ghcr.io/corbel-spatial/here-be-dragons:latest"
-          IMAGE_NEXT="ghcr.io/corbel-spatial/here-be-dragons:next"
-          
-          echo "Pulling images..."
-          docker pull $IMAGE_LATEST
-          docker pull $IMAGE_NEXT
-
-          # Helper function to run tests in a single container spin-up
-          test_image() {
-            local IMAGE=$1
-          
-            # strip letters or hyphens from the start of the version strings
-            local EXPECTED_GEOS=$(echo "$2" | sed 's/^[a-zA-Z-]*//')
-            local EXPECTED_PROJ=$(echo "$3" | sed 's/^[a-zA-Z-]*//')
-            local EXPECTED_GDAL=$(echo "$4" | sed 's/^[a-zA-Z-]*//')
-            local EXPECTED_ARROW=$(echo "$5" | sed 's/^[a-zA-Z-]*//')
-            local EXPECTED_PYTHON=$(echo "$6" | sed 's/^[a-zA-Z-]*//')
-            if [ "$6" = "main" ]; then
-              EXPECTED_PYTHON="$7"
-            fi
-            local EXPECTED_MARIMO=$(echo "$8" | sed 's/^[a-zA-Z-]*//')
-
-            echo "========================================"
-            echo "Testing Image: $IMAGE"
-            echo "========================================"
-
-            docker run -i --rm \
-              -e EXPECTED_GEOS="$EXPECTED_GEOS" \
-              -e EXPECTED_PROJ="$EXPECTED_PROJ" \
-              -e EXPECTED_GDAL="$EXPECTED_GDAL" \
-              -e EXPECTED_ARROW="$EXPECTED_ARROW" \
-              -e EXPECTED_PYTHON="$EXPECTED_PYTHON" \
-              -e EXPECTED_MARIMO="$EXPECTED_MARIMO" \
-              "$IMAGE" bash << 'EOF'
-          
-            CONTAINER_FAILED=0
-
-            BASH_PYTHON=$(python --version 2>&1 | awk '{print $2}')
-            BASH_PYTHON3=$(python3 --version 2>&1 | awk '{print $2}')
-            if [ -z "$EXPECTED_PYTHON" ]; then
-              echo "❌ python failed: EXPECTED_PYTHON is empty"
-              CONTAINER_FAILED=1
-            else
-              if [[ "$BASH_PYTHON" != *"$EXPECTED_PYTHON"* ]]; then echo "❌ python failed: expected $EXPECTED_PYTHON, got $BASH_PYTHON"; CONTAINER_FAILED=1; fi
-              if [[ "$BASH_PYTHON3" != *"$EXPECTED_PYTHON"* ]]; then echo "❌ python3 failed: expected $EXPECTED_PYTHON, got $BASH_PYTHON3"; CONTAINER_FAILED=1; fi
-              if [[ "$BASH_PYTHON" == *"$EXPECTED_PYTHON"* && "$BASH_PYTHON3" == *"$EXPECTED_PYTHON"* ]]; then echo "✅ Python verified (python: $BASH_PYTHON, python3: $BASH_PYTHON3)"; fi
-            fi
-
-            BASH_GEOS=$(geos-config --version)
-            PY_GEOS=$(python -c "import shapely; print(shapely.geos_version_string)")
-            if [[ "$BASH_GEOS" != *"$EXPECTED_GEOS"* ]]; then echo "❌ Bash GEOS failed: expected $EXPECTED_GEOS, got $BASH_GEOS"; CONTAINER_FAILED=1; fi
-            if [[ "$PY_GEOS" != *"$EXPECTED_GEOS"* ]]; then echo "❌ Python GEOS failed: expected $EXPECTED_GEOS, got $PY_GEOS"; CONTAINER_FAILED=1; fi
-            if [[ "$BASH_GEOS" == *"$EXPECTED_GEOS"* && "$PY_GEOS" == *"$EXPECTED_GEOS"* ]]; then echo "✅ GEOS verified (Bash: $BASH_GEOS, Python: $PY_GEOS)"; fi
-
-            BASH_PROJ=$(projinfo 2>&1 | head -n 1)
-            PY_PROJ=$(python -c "import pyproj; print(pyproj.proj_version_str)")
-            if [[ "$BASH_PROJ" != *"$EXPECTED_PROJ"* ]]; then echo "❌ Bash PROJ failed: expected $EXPECTED_PROJ, got $BASH_PROJ"; CONTAINER_FAILED=1; fi
-            if [[ "$PY_PROJ" != *"$EXPECTED_PROJ"* ]]; then echo "❌ Python PROJ failed: expected $EXPECTED_PROJ, got $PY_PROJ"; CONTAINER_FAILED=1; fi
-            if [[ "$BASH_PROJ" == *"$EXPECTED_PROJ"* && "$PY_PROJ" == *"$EXPECTED_PROJ"* ]]; then echo "✅ PROJ verified (Bash: $BASH_PROJ, Python: $PY_PROJ)"; fi
-
-            BASH_GDAL=$(gdal-config --version)
-            PY_GDAL=$(python -c "from osgeo import gdal; print(gdal.__version__)")
-            if [[ "$BASH_GDAL" != *"$EXPECTED_GDAL"* ]]; then echo "❌ Bash GDAL failed: expected $EXPECTED_GDAL, got $BASH_GDAL"; CONTAINER_FAILED=1; fi
-            if [[ "$PY_GDAL" != *"$EXPECTED_GDAL"* ]]; then echo "❌ Python GDAL failed: expected $EXPECTED_GDAL, got $PY_GDAL"; CONTAINER_FAILED=1; fi
-            if [[ "$BASH_GDAL" == *"$EXPECTED_GDAL"* && "$PY_GDAL" == *"$EXPECTED_GDAL"* ]]; then echo "✅ GDAL verified (Bash: $BASH_GDAL, Python: $PY_GDAL)"; fi
-
-            PY_ARROW=$(python -c "import pyarrow; print(pyarrow.__version__)")
-            CPP_ARROW=$(python -c "import pyarrow; print(pyarrow.cpp_version)")
-            
-            # Extract major.minor.patch core to handle Arrow's dev/SNAPSHOT suffixes
-            PY_ARROW_CORE=$(echo "$PY_ARROW" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
-            CPP_ARROW_CORE=$(echo "$CPP_ARROW" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
-            EXPECTED_ARROW_CORE=$(echo "$EXPECTED_ARROW" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
-            
-            if [ -z "$EXPECTED_ARROW_CORE" ] || [ "$PY_ARROW_CORE" != "$EXPECTED_ARROW_CORE" ]; then echo "❌ Python Arrow failed: expected $EXPECTED_ARROW_CORE, got $PY_ARROW"; CONTAINER_FAILED=1; fi
-            if [ -z "$EXPECTED_ARROW_CORE" ] || [ "$CPP_ARROW_CORE" != "$EXPECTED_ARROW_CORE" ]; then echo "❌ C++ Arrow failed: expected $EXPECTED_ARROW_CORE, got $CPP_ARROW"; CONTAINER_FAILED=1; fi
-            if [ -n "$EXPECTED_ARROW_CORE" ] && [ "$PY_ARROW_CORE" = "$EXPECTED_ARROW_CORE" ] && [ "$CPP_ARROW_CORE" = "$EXPECTED_ARROW_CORE" ]; then echo "✅ Arrow verified (Python: $PY_ARROW, Bundled C++: $CPP_ARROW)"; fi
-
-            BASH_MARIMO=$(marimo --version)
-            PY_MARIMO=$(python -c "import marimo; print(marimo.__version__)")
-            if [[ "$BASH_MARIMO" != *"$EXPECTED_MARIMO"* ]]; then echo "❌ Bash marimo failed: expected $EXPECTED_MARIMO, got $BASH_MARIMO"; CONTAINER_FAILED=1; fi
-            if [[ "$PY_MARIMO" != *"$EXPECTED_MARIMO"* ]]; then echo "❌ Python marimo failed: expected $EXPECTED_MARIMO, got $PY_MARIMO"; CONTAINER_FAILED=1; fi
-            if [[ "$BASH_MARIMO" == *"$EXPECTED_MARIMO"* && "$PY_MARIMO" == *"$EXPECTED_MARIMO"* ]]; then echo "✅ marimo verified (Bash: $BASH_MARIMO, Python: $PY_MARIMO)"; fi
-
-            if [ "$CONTAINER_FAILED" -ne 0 ]; then exit 1; fi
-          EOF
-          }
+          if [ "${ACT:-}" = "true" ]; then
+            IMAGE_LATEST="localhost/here-be-dragons:latest"
+            IMAGE_NEXT="localhost/here-be-dragons:next"
+          else
+            IMAGE_LATEST="ghcr.io/corbel-spatial/here-be-dragons:latest"
+            IMAGE_NEXT="ghcr.io/corbel-spatial/here-be-dragons:next"
+            echo "Pulling images..."
+            docker pull "$IMAGE_LATEST"
+            docker pull "$IMAGE_NEXT"
+          fi
 
           OVERALL_FAILED=0
 
-          # Execute tests (the || captures the exit 1 from the container without stopping the script immediately)
-          test_image "$IMAGE_LATEST" "$GEOS_VER" "$PROJ_VER" "$GDAL_VER_LATEST" "$ARROW_VER_LATEST" "$PYTHON_VER_LATEST" "$LATEST_TAG_SHORT" "$MARIMO_VER" || OVERALL_FAILED=1
-          test_image "$IMAGE_NEXT" "$GEOS_VER" "$PROJ_VER" "$GDAL_VER_NEXT" "$ARROW_VER_NEXT" "$PYTHON_VER_NEXT" "$NEXT_TAG_SHORT" "$MARIMO_VER" || OVERALL_FAILED=1
+          echo "========================================"
+          echo "Testing Image: $IMAGE_LATEST"
+          echo "========================================"
+          pixi run -e dev pytest -v -o addopts="" -m post_build \
+            --image "$IMAGE_LATEST" --variant latest ./tests/test_post_build.py || OVERALL_FAILED=1
 
           echo "========================================"
+          echo "Testing Image: $IMAGE_NEXT"
+          echo "========================================"
+          pixi run -e dev pytest -v -o addopts="" -m post_build \
+            --image "$IMAGE_NEXT" --variant next ./tests/test_post_build.py || OVERALL_FAILED=1
+
           if [ "$OVERALL_FAILED" -ne 0 ]; then
-            echo "❌ One or more tests failed."
+            echo "❌ One or more post-build tests failed."
             exit 1
-          else
-            echo "🎉 All Bash and Python version checks passed successfully!"
           fi
+          echo "🎉 All post-build tests passed!"
 
       - name: Delete orphaned workflow runs
         if: always() && steps.evaluate.outputs.run_tests == 'true'

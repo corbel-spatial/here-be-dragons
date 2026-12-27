@@ -1,0 +1,84 @@
+"""Host-side pytest wrapper for post-build Docker image verification.
+
+Runs ``scripts/verify_image.py --json`` once inside the target container and
+reports every individual check as a separate pytest test case.
+
+Usage:
+    pixi run test-latest
+    pixi run test-next
+    pixi run -e dev pytest -o addopts="" -m post_build \
+        --image ghcr.io/corbel-spatial/here-be-dragons:latest --variant latest
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import dotenv
+import pytest
+import verify_image
+
+REPO_ROOT = Path(__file__).parent.parent
+VERSIONS_ENV = REPO_ROOT / "versions.env"
+VERIFY_SCRIPT = REPO_ROOT / "scripts" / "verify_image.py"
+
+CHECK_NAMES = [name for name, _ in verify_image.ALL_CHECKS]
+
+
+def _expected_env_for_variant(variant: str) -> dict[str, str]:
+    vers = dotenv.dotenv_values(VERSIONS_ENV)
+    suffix = variant.upper()
+    return {
+        "EXPECTED_GEOS": vers["GEOS_VER"] or "",
+        "EXPECTED_PROJ": vers["PROJ_VER"] or "",
+        "EXPECTED_GDAL": vers[f"GDAL_VER_{suffix}"] or "",
+        "EXPECTED_ARROW": vers[f"ARROW_VER_{suffix}"] or "",
+        "EXPECTED_PYTHON": vers[f"PYTHON_VER_{suffix}"] or "",
+        "EXPECTED_PYTHON_FALLBACK": vers[f"{suffix}_TAG_SHORT"] or "",
+        "EXPECTED_MARIMO": vers["MARIMO_VER"] or "",
+    }
+
+
+@pytest.fixture(scope="module")
+def image_report(request: pytest.FixtureRequest) -> dict[str, dict[str, Any]]:
+    image: str = request.config.getoption("--image")
+    variant: str = request.config.getoption("--variant")
+    env_vars = _expected_env_for_variant(variant)
+
+    cmd = ["docker", "run", "--rm", "-i"]
+    for key, val in env_vars.items():
+        cmd.extend(["-e", f"{key}={val}"])
+    cmd.extend([image, "python", "-", "--json"])
+
+    proc = subprocess.run(
+        cmd,
+        input=VERIFY_SCRIPT.read_text(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    if not proc.stdout.strip():
+        pytest.fail(
+            f"Container {image!r} produced no JSON output (exit={proc.returncode}).\n"
+            f"stderr:\n{proc.stderr}"
+        )
+
+    payload = json.loads(proc.stdout)
+    return {item["name"]: item for item in payload["checks"]}
+
+
+@pytest.mark.post_build
+@pytest.mark.parametrize("check_name", CHECK_NAMES)
+def test_post_build_check(
+    check_name: str,
+    image_report: dict[str, dict[str, Any]],
+) -> None:
+    assert check_name in image_report, (
+        f"Missing check {check_name!r} in container report"
+    )
+    result = image_report[check_name]
+    assert result["passed"], f"{check_name} failed: {result['detail']}"
