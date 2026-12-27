@@ -114,6 +114,7 @@ environments:
     packages:
       linux-64:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/act-0.2.99-ha8f183a_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/arro3-compute-0.9.1-py314hdb4c9e8_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/arro3-core-0.9.1-py314hdb4c9e8_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/arro3-io-0.9.1-py314hdb4c9e8_0.conda
@@ -425,6 +426,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/xyzservices-2026.9.1-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/_openmp_mutex-4.5-8_kmp_llvm.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-64/act-0.2.99-h449d1e6_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/arro3-compute-0.9.1-py314h9eeb3b1_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/arro3-core-0.9.1-py314h9eeb3b1_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/arro3-io-0.9.1-py314h9eeb3b1_0.conda
@@ -640,6 +642,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/xyzservices-2026.9.1-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/_openmp_mutex-4.5-8_kmp_llvm.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/act-0.2.99-h7008f13_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/arro3-compute-0.9.1-py314h31bdfe6_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/arro3-core-0.9.1-py314h31bdfe6_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/arro3-io-0.9.1-py314h31bdfe6_0.conda
@@ -851,6 +854,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/win_inet_pton-1.1.0-pyh7428d3b_8.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/xyzservices-2026.9.1-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/act-0.2.99-hd02998f_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/arro3-compute-0.9.1-py314h170c82c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/arro3-core-0.9.1-py314h170c82c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/arro3-io-0.9.1-py314h170c82c_0.conda
@@ -1158,6 +1162,14 @@ packages:
     - _openmp_mutex >=4.5
   size: 28948
   timestamp: 1770939786096
+- conda: https://conda.anaconda.org/conda-forge/linux-64/act-0.2.99-ha8f183a_0.conda
+  sha256: 61615fd9d00cfb24935916b7449597a36529ac34ad161db4047cb0846769bc26
+  md5: fa814b5dedbb46665912ebadeb399db1
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 15320587
+  timestamp: 1795873046058
 - conda: https://conda.anaconda.org/conda-forge/linux-64/argon2-cffi-bindings-26.1.0-py315hb246bd9_2.conda
   sha256: 747416045a65f04b7c763f4d93b581d44d0b86143c94d868fa1bbc61cb1934a6
   md5: 5fe2c5bc357919aa606fdb90f5455439
@@ -5773,6 +5785,16 @@ packages:
     - _openmp_mutex >=4.5
   size: 8002
   timestamp: 1788046683209
+- conda: https://conda.anaconda.org/conda-forge/osx-64/act-0.2.99-h449d1e6_0.conda
+  sha256: 32e27a15a8276e59f6f2633472b7b8dfe3b2f323e15d34f221c67ba7427f653d
+  md5: 4289ee8a7e3380167e164b0f9e006c1b
+  depends:
+  - __osx >=13.0
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 15633837
+  timestamp: 1795873186237
 - conda: https://conda.anaconda.org/conda-forge/osx-64/arro3-compute-0.9.1-py314h9eeb3b1_0.conda
   sha256: b2ca46e915854841d06c794e8318be134cf65f068341ea346fa91536221ca9af
   md5: f6c4dc269d7700e7346f52642a1dc856
@@ -7726,6 +7748,16 @@ packages:
     - _openmp_mutex >=4.5
   size: 8016
   timestamp: 1788046437162
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/act-0.2.99-h7008f13_0.conda
+  sha256: b00067a49784bce80a60ef514d854fcbf394693b2102b2c3c1760795b498f665
+  md5: 81f532eff5f6effee7d44eec5db9b2e7
+  depends:
+  - __osx >=13.0
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 14616591
+  timestamp: 1795872922176
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/arro3-compute-0.9.1-py314h31bdfe6_0.conda
   sha256: 74e590a79cbb2023c674b912e89909568c9b6a400d628fac1c6c7e9c57ccff7e
   md5: 2989ffbaf47d35ddd7a89eeb29afa45a
@@ -9653,6 +9685,14 @@ packages:
     - zstd >=1.5.7,<1.6.0a0
   size: 433687
   timestamp: 1786599629846
+- conda: https://conda.anaconda.org/conda-forge/win-64/act-0.2.99-hd02998f_0.conda
+  sha256: f06bb517e5183173a88d05ac0503daf0bbb81fc07db64d4957a5f3b0000083f7
+  md5: 62a0f834d8e82b7b37e532134b292cc8
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 15467728
+  timestamp: 1795873150641
 - conda: https://conda.anaconda.org/conda-forge/win-64/arro3-compute-0.9.1-py314h170c82c_0.conda
   sha256: a9b95e5254346d741be078149e380663f9f26211089c55d3e81fd6ae3c8bba4a
   md5: 8cc168aa91a84caa2f6a99c8cf22dd07

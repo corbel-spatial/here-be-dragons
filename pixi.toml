@@ -24,6 +24,7 @@ pixi-pycharm = ">=0.0.12,<0.0.13"
 pytest = ">=9.1.1,<10"
 pytest-cov = ">=7.1.0,<8"
 ruff = ">=0.17.1,<0.18"
+act = ">=0.2.99,<0.3"
 
 [tasks]
 build-base = "docker context use default && docker compose --project-directory docker --env-file versions.env --progress plain build base"
@@ -44,3 +45,4 @@ test = "pytest ./tests"
 cov = "pytest --cov=./scripts --cov-report=term-missing"
 lint = "ruff check --fix && ruff format"
 typecheck = "ty check"
+act = "act"
