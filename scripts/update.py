@@ -189,15 +189,16 @@ class Package:
     ) -> tuple[Version, Version | None]:
         url = f"https://github.com/{owner}/{repo}/tags.atom"
 
-        if not out_path:
-            file = Path(tempfile.gettempdir()) / f"{repo.upper()}_tags.atom"
+        if out_path is None:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                file = Path(tmpdir) / f"{repo.upper()}_tags.atom"
+                urllib.request.urlretrieve(url, file)
+                root = ET.parse(file).getroot()
         else:
             file = out_path / f"{repo.upper()}_tags.atom"
-
-        if not file.exists():
-            urllib.request.urlretrieve(url, file)
-
-        root = ET.parse(file).getroot()
+            if not file.exists():
+                urllib.request.urlretrieve(url, file)
+            root = ET.parse(file).getroot()
 
         namespaces = {"atom": "http://www.w3.org/2005/Atom"}
         versions: list[Version] = []
