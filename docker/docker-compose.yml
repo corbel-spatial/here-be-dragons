@@ -1,13 +1,33 @@
+x-latest-args: &latest-args
+  BASE_IMAGE_TAG: base${ARCH_SUFFIX:-}
+  ARROW_VER: ${ARROW_VER_LATEST}
+  GDAL_VER: ${GDAL_VER_LATEST}
+  MARIMO_VER: ${MARIMO_VER}
+  PARALLEL: ${PARALLEL:-8}
+  PYTHON_VER: ${PYTHON_VER_LATEST}
+  NAMESPACE: ${NAMESPACE:-localhost/}
+
+x-next-args: &next-args
+  BASE_IMAGE_TAG: base${ARCH_SUFFIX:-}
+  ARROW_VER: ${ARROW_VER_NEXT}
+  GDAL_VER: ${GDAL_VER_NEXT}
+  MARIMO_VER: ${MARIMO_VER}
+  PARALLEL: ${PARALLEL:-8}
+  PYTHON_VER: ${PYTHON_VER_NEXT}
+  NAMESPACE: ${NAMESPACE:-localhost/}
+
 services:
   base:
     image: ${NAMESPACE:-localhost/}here-be-dragons:base${ARCH_SUFFIX:-}
     build:
       args:
-        - GEOS_VER=${GEOS_VER}
-        - PARALLEL=${PARALLEL:-8}
-        - PROJ_VER=${PROJ_VER}
-        - NAMESPACE=${NAMESPACE:-localhost/}
+        UBUNTU_TAG: ${UBUNTU_TAG:-rolling}
+        GEOS_VER: ${GEOS_VER}
+        PARALLEL: ${PARALLEL:-8}
+        PROJ_VER: ${PROJ_VER}
       dockerfile: base.Dockerfile
+      tags:
+        - ${NAMESPACE:-localhost/}here-be-dragons:base${ARCH_SUFFIX:-}
     env_file:
       - "../versions.env"
 
@@ -15,13 +35,8 @@ services:
     image: ${NAMESPACE:-localhost/}here-be-dragons:latest${ARCH_SUFFIX:-}
     build:
       args:
-        - BASE_IMAGE_TAG=base${ARCH_SUFFIX:-}
-        - ARROW_VER=${ARROW_VER_LATEST}
-        - GDAL_VER=${GDAL_VER_LATEST}
-        - MARIMO_VER=${MARIMO_VER}
-        - PARALLEL=${PARALLEL:-8}
-        - PYTHON_VER=${PYTHON_VER_LATEST}
-        - NAMESPACE=${NAMESPACE:-localhost/}
+        <<: *latest-args
+        GIL: "1"
       dockerfile: build.Dockerfile
       tags:
         - ${NAMESPACE:-localhost/}here-be-dragons:latest${ARCH_SUFFIX:-}
@@ -31,22 +46,48 @@ services:
     env_file:
       - "../versions.env"
 
+  latest-nogil:
+    image: ${NAMESPACE:-localhost/}here-be-dragons:latest-nogil${ARCH_SUFFIX:-}
+    build:
+      args:
+        <<: *latest-args
+        GIL: "0"
+      dockerfile: build.Dockerfile
+      tags:
+        - ${NAMESPACE:-localhost/}here-be-dragons:latest-nogil${ARCH_SUFFIX:-}
+        - ${NAMESPACE:-localhost/}here-be-dragons:nogil${ARCH_SUFFIX:-}
+        - ${NAMESPACE:-localhost/}here-be-dragons:stable-nogil${ARCH_SUFFIX:-}
+        - ${NAMESPACE:-localhost/}here-be-dragons:py${LATEST_TAG_T:-${LATEST_TAG}t}${ARCH_SUFFIX:-}
+        - ${NAMESPACE:-localhost/}here-be-dragons:py${LATEST_TAG_SHORT}t${ARCH_SUFFIX:-}
+    env_file:
+      - "../versions.env"
+
   next:
     image: ${NAMESPACE:-localhost/}here-be-dragons:next${ARCH_SUFFIX:-}
     build:
       args:
-        - BASE_IMAGE_TAG=base${ARCH_SUFFIX:-}
-        - ARROW_VER=${ARROW_VER_NEXT}
-        - GDAL_VER=${GDAL_VER_NEXT}
-        - MARIMO_VER=${MARIMO_VER}
-        - PARALLEL=${PARALLEL:-8}
-        - PYTHON_VER=${PYTHON_VER_NEXT}
-        - NAMESPACE=${NAMESPACE:-localhost/}
+        <<: *next-args
+        GIL: "1"
       dockerfile: build.Dockerfile
       tags:
         - ${NAMESPACE:-localhost/}here-be-dragons:next${ARCH_SUFFIX:-}
         - ${NAMESPACE:-localhost/}here-be-dragons:experimental${ARCH_SUFFIX:-}
         - ${NAMESPACE:-localhost/}here-be-dragons:py${NEXT_TAG}${ARCH_SUFFIX:-}
         - ${NAMESPACE:-localhost/}here-be-dragons:py${NEXT_TAG_SHORT}${ARCH_SUFFIX:-}
+    env_file:
+      - "../versions.env"
+
+  next-nogil:
+    image: ${NAMESPACE:-localhost/}here-be-dragons:next-nogil${ARCH_SUFFIX:-}
+    build:
+      args:
+        <<: *next-args
+        GIL: "0"
+      dockerfile: build.Dockerfile
+      tags:
+        - ${NAMESPACE:-localhost/}here-be-dragons:next-nogil${ARCH_SUFFIX:-}
+        - ${NAMESPACE:-localhost/}here-be-dragons:experimental-nogil${ARCH_SUFFIX:-}
+        - ${NAMESPACE:-localhost/}here-be-dragons:py${NEXT_TAG_T:-${NEXT_TAG}t}${ARCH_SUFFIX:-}
+        - ${NAMESPACE:-localhost/}here-be-dragons:py${NEXT_TAG_SHORT}t${ARCH_SUFFIX:-}
     env_file:
       - "../versions.env"

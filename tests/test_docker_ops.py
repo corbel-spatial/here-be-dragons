@@ -1,5 +1,5 @@
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import docker_ops
 import pytest
@@ -10,6 +10,7 @@ def test_parse_versions_env(tmp_path: Path) -> None:
     env_file.write_text(
         "# comment\n"
         "\n"
+        "UBUNTU_TAG=rolling\n"
         "LATEST_TAG=3.15.3\n"
         'LATEST_TAG_SHORT="3.15"\n'
         "NEXT_TAG=3.16.0a3\n"
@@ -17,6 +18,7 @@ def test_parse_versions_env(tmp_path: Path) -> None:
     )
     parsed = docker_ops.parse_versions_env(env_file)
     assert parsed == {
+        "UBUNTU_TAG": "rolling",
         "LATEST_TAG": "3.15.3",
         "LATEST_TAG_SHORT": "3.15",
         "NEXT_TAG": "3.16.0a3",
@@ -24,119 +26,114 @@ def test_parse_versions_env(tmp_path: Path) -> None:
     }
 
 
-def test_tags_for_variant() -> None:
+def test_format_freethreaded_tag() -> None:
+    assert docker_ops.format_freethreaded_tag("3.15.3") == "3.15.3t"
+    assert docker_ops.format_freethreaded_tag("3.15") == "3.15t"
+    assert docker_ops.format_freethreaded_tag("3.16.0a3") == "3.16.0a3t"
+    assert docker_ops.format_freethreaded_tag("3.17.0-dev") == "3.17.0t-dev"
+
+
+def test_tags_for_all_five_targets() -> None:
     versions = {
         "LATEST_TAG": "3.15.3",
         "LATEST_TAG_SHORT": "3.15",
-        "NEXT_TAG": "3.16.0a3",
-        "NEXT_TAG_SHORT": "3.16",
+        "NEXT_TAG": "3.17.0-dev",
+        "NEXT_TAG_SHORT": "3.17",
     }
-    assert docker_ops.tags_for_variant("latest", versions) == [
+    assert docker_ops.tags_for_target("base", versions) == ["base"]
+    assert docker_ops.tags_for_target("base", versions, arch="amd64") == ["base-amd64"]
+
+    assert docker_ops.tags_for_target("latest", versions) == [
         "latest",
         "stable",
         "py3.15.3",
         "py3.15",
     ]
-    assert docker_ops.tags_for_variant("next", versions) == [
+    assert docker_ops.tags_for_target("latest-nogil", versions) == [
+        "latest-nogil",
+        "nogil",
+        "stable-nogil",
+        "py3.15.3t",
+        "py3.15t",
+    ]
+    assert docker_ops.tags_for_target("next", versions) == [
         "next",
         "experimental",
-        "py3.16.0a3",
-        "py3.16",
+        "py3.17.0-dev",
+        "py3.17",
     ]
-    with pytest.raises(ValueError, match="Unknown variant"):
-        docker_ops.tags_for_variant("invalid", versions)
+    assert docker_ops.tags_for_target("next-nogil", versions, arch="arm64") == [
+        "next-nogil-arm64",
+        "experimental-nogil-arm64",
+        "py3.17.0t-dev-arm64",
+        "py3.17t-arm64",
+    ]
+    with pytest.raises(ValueError, match="Unknown target"):
+        docker_ops.tags_for_target("invalid", versions)
 
 
-def test_wait_for_image_dry_run() -> None:
-    with patch("docker_ops.subprocess.run") as mock_run:
-        assert docker_ops.wait_for_image("ghcr.io/org/img:base-amd64", dry_run=True)
-    mock_run.assert_not_called()
-
-
-def test_wait_for_image_retries_then_succeeds() -> None:
-    fail = MagicMock(returncode=1)
-    ok = MagicMock(returncode=0)
-    sleeps: list[float] = []
-
-    with patch("docker_ops.subprocess.run", side_effect=[fail, fail, ok]) as mock_run:
-        assert docker_ops.wait_for_image(
-            "ghcr.io/org/img:base-amd64",
-            max_retries=5,
-            retry_delay=2.0,
-            sleep_fn=sleeps.append,
-        )
-
-    assert mock_run.call_count == 3
-    assert sleeps == [2.0, 2.0]
-
-
-def test_wait_for_image_timeout() -> None:
-    fail = MagicMock(returncode=1)
-    sleeps: list[float] = []
-
-    with patch("docker_ops.subprocess.run", return_value=fail) as mock_run:
-        assert not docker_ops.wait_for_image(
-            "ghcr.io/org/img:base-amd64",
-            max_retries=3,
-            retry_delay=1.0,
-            sleep_fn=sleeps.append,
-        )
-
-    assert mock_run.call_count == 3
-    assert sleeps == [1.0, 1.0]
-
-
-def test_create_manifests_dry_run(tmp_path: Path) -> None:
+def test_create_manifests_dry_run_and_exec(tmp_path: Path) -> None:
     env_file = tmp_path / "versions.env"
-    env_file.write_text("LATEST_TAG=3.15.3\nLATEST_TAG_SHORT=3.15\n")
+    env_file.write_text(
+        "LATEST_TAG=3.15.3\nLATEST_TAG_SHORT=3.15\n"
+        "NEXT_TAG=3.16.0a3\nNEXT_TAG_SHORT=3.16\n"
+    )
 
     with patch("docker_ops.subprocess.run") as mock_run:
-        cmds = docker_ops.create_manifests(
+        base_cmds = docker_ops.create_manifests(
             "ghcr.io/corbel-spatial/here-be-dragons",
-            "latest",
+            "base",
+            versions_env=env_file,
+            dry_run=True,
+        )
+        nogil_cmds = docker_ops.create_manifests(
+            "ghcr.io/corbel-spatial/here-be-dragons",
+            "latest-nogil",
             versions_env=env_file,
             dry_run=True,
         )
 
     mock_run.assert_not_called()
-    assert len(cmds) == 4
-    assert cmds[0] == [
-        "docker",
-        "buildx",
-        "imagetools",
-        "create",
-        "-t",
-        "ghcr.io/corbel-spatial/here-be-dragons:latest",
-        "ghcr.io/corbel-spatial/here-be-dragons:latest-amd64",
-        "ghcr.io/corbel-spatial/here-be-dragons:latest-arm64",
+    assert base_cmds == [
+        [
+            "docker",
+            "buildx",
+            "imagetools",
+            "create",
+            "-t",
+            "ghcr.io/corbel-spatial/here-be-dragons:base",
+            "ghcr.io/corbel-spatial/here-be-dragons:base-amd64",
+            "ghcr.io/corbel-spatial/here-be-dragons:base-arm64",
+        ]
     ]
-    assert cmds[2][5] == "ghcr.io/corbel-spatial/here-be-dragons:py3.15.3"
-    assert cmds[3][5] == "ghcr.io/corbel-spatial/here-be-dragons:py3.15"
-
-
-def test_create_manifests_executes_commands(tmp_path: Path) -> None:
-    env_file = tmp_path / "versions.env"
-    env_file.write_text("NEXT_TAG=3.16.0a3\nNEXT_TAG_SHORT=3.16\n")
+    assert len(nogil_cmds) == 5
+    assert nogil_cmds[0][5] == "ghcr.io/corbel-spatial/here-be-dragons:latest-nogil"
+    assert nogil_cmds[1][5] == "ghcr.io/corbel-spatial/here-be-dragons:nogil"
+    assert nogil_cmds[3][5] == "ghcr.io/corbel-spatial/here-be-dragons:py3.15.3t"
+    assert (
+        nogil_cmds[0][6] == "ghcr.io/corbel-spatial/here-be-dragons:latest-nogil-amd64"
+    )
 
     with patch("docker_ops.subprocess.run") as mock_run:
-        cmds = docker_ops.create_manifests(
+        exec_cmds = docker_ops.create_manifests(
             "ghcr.io/corbel-spatial/here-be-dragons",
-            "next",
+            "next-nogil",
             versions_env=env_file,
             dry_run=False,
         )
-
-    assert len(cmds) == 4
+    assert len(exec_cmds) == 4
     assert mock_run.call_count == 4
 
 
-def test_build_image_prod_push_passes_env(tmp_path: Path) -> None:
+def test_build_image_prod_passes_computed_freethreaded_env(tmp_path: Path) -> None:
     env_file = tmp_path / "versions.env"
-    env_file.write_text("GEOS_VER=3.15.1\nPROJ_VER=9.9.1\n")
+    env_file.write_text(
+        "GEOS_VER=3.15.1\nPROJ_VER=9.9.1\nLATEST_TAG=3.15.3\nNEXT_TAG=3.17.0-dev\n"
+    )
 
     with patch("docker_ops.subprocess.run") as mock_run:
         cmd = docker_ops.build_image(
-            "base",
+            "next-nogil",
             prod=True,
             push=True,
             namespace="ghcr.io/corbel-spatial/",
@@ -156,25 +153,26 @@ def test_build_image_prod_push_passes_env(tmp_path: Path) -> None:
         "-f",
         "docker-compose.prod.yml",
         "--push",
-        "base",
+        "next-nogil",
     ]
     mock_run.assert_called_once()
     kwargs = mock_run.call_args.kwargs
     assert kwargs["cwd"] == tmp_path
     assert kwargs["env"]["GEOS_VER"] == "3.15.1"
-    assert kwargs["env"]["PROJ_VER"] == "9.9.1"
+    assert kwargs["env"]["LATEST_TAG_T"] == "3.15.3t"
+    assert kwargs["env"]["NEXT_TAG_T"] == "3.17.0t-dev"
     assert kwargs["env"]["NAMESPACE"] == "ghcr.io/corbel-spatial/"
     assert kwargs["env"]["ARCH_SUFFIX"] == "-amd64"
     assert kwargs["env"]["PARALLEL"] == "4"
 
 
-def test_build_image_local_dry_run(tmp_path: Path) -> None:
+def test_build_image_local_dry_run_and_invalid(tmp_path: Path) -> None:
     env_file = tmp_path / "versions.env"
     env_file.write_text("GEOS_VER=3.15.1\n")
 
     with patch("docker_ops.subprocess.run") as mock_run:
         cmd = docker_ops.build_image(
-            "latest",
+            "latest-nogil",
             versions_env=env_file,
             dry_run=True,
         )
@@ -187,26 +185,81 @@ def test_build_image_local_dry_run(tmp_path: Path) -> None:
         "-f",
         "docker-compose.yml",
         "--load",
-        "latest",
+        "latest-nogil",
     ]
 
     with pytest.raises(ValueError, match="Unknown build target"):
         docker_ops.build_image("invalid", versions_env=env_file, dry_run=True)
 
 
-def test_main_respects_act_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("ACT", "true")
+def test_push_image_exec_and_dry_run(tmp_path: Path) -> None:
     env_file = tmp_path / "versions.env"
     env_file.write_text("LATEST_TAG=3.15.3\nLATEST_TAG_SHORT=3.15\n")
 
     with patch("docker_ops.subprocess.run") as mock_run:
-        assert docker_ops.main(["wait-image", "ghcr.io/org/img:base-amd64"]) == 0
+        dry_cmds = docker_ops.push_image(
+            "latest-nogil",
+            namespace="ghcr.io/corbel-spatial/",
+            arch="amd64",
+            versions_env=env_file,
+            dry_run=True,
+        )
+    mock_run.assert_not_called()
+    assert dry_cmds[0] == [
+        "docker",
+        "push",
+        "ghcr.io/corbel-spatial/here-be-dragons:latest-nogil-amd64",
+    ]
+    assert len(dry_cmds) == 5
+
+    with patch("docker_ops.subprocess.run") as mock_run:
+        exec_cmds = docker_ops.push_image(
+            "base",
+            namespace="ghcr.io/corbel-spatial/",
+            arch="arm64",
+            versions_env=env_file,
+            dry_run=False,
+        )
+    assert exec_cmds == [
+        ["docker", "push", "ghcr.io/corbel-spatial/here-be-dragons:base-arm64"]
+    ]
+    mock_run.assert_called_once()
+
+
+def test_main_cli_subcommands_respect_act_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("ACT", "true")
+    env_file = tmp_path / "versions.env"
+    env_file.write_text(
+        "LATEST_TAG=3.15.3\nLATEST_TAG_SHORT=3.15\n"
+        "NEXT_TAG=3.16.0a3\nNEXT_TAG_SHORT=3.16\n"
+    )
+
+    with patch("docker_ops.subprocess.run") as mock_run:
+        assert (
+            docker_ops.main(["build", "latest-nogil", "--versions-env", str(env_file)])
+            == 0
+        )
+        assert (
+            docker_ops.main(
+                [
+                    "push",
+                    "next-nogil",
+                    "--arch",
+                    "amd64",
+                    "--versions-env",
+                    str(env_file),
+                ]
+            )
+            == 0
+        )
         assert (
             docker_ops.main(
                 [
                     "create-manifests",
                     "ghcr.io/org/img",
-                    "latest",
+                    "latest-nogil",
                     "--versions-env",
                     str(env_file),
                 ]

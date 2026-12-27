@@ -1,12 +1,12 @@
-"""Docker registry & manifest helper CLI for here-be-dragons CI and local workflows.
+"""Docker build, registry, and manifest CLI for here-be-dragons CI and local workflows.
 
 Uses only the Python standard library so it can run directly with ``python3``
 inside GitHub Actions build jobs without installing extra dependencies.
 
 Subcommands:
-    build             Build (and optionally push) a target via ``docker buildx bake``.
-    wait-image        Poll ``docker pull`` until an image becomes available.
-    create-manifests  Create and push multi-arch manifests for ``latest`` or ``next``.
+    build             Build (and optionally push) one of the 5 targets via ``docker buildx bake``.
+    push              Push already-built local tags for a target to a container registry.
+    create-manifests  Create and push multi-arch manifests for a target.
 """
 
 from __future__ import annotations
@@ -15,20 +15,45 @@ import argparse
 import os
 import subprocess
 import sys
-import time
-from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).parent.parent
 DOCKER_DIR = REPO_ROOT / "docker"
 DEFAULT_VERSIONS_ENV = REPO_ROOT / "versions.env"
+IMAGE_BASENAME = "here-be-dragons"
 
-BUILD_TARGETS = ("base", "latest", "next")
 
-VARIANT_ALIASES: dict[str, tuple[str, str]] = {
-    "latest": ("latest", "stable"),
-    "next": ("next", "experimental"),
+@dataclass(frozen=True)
+class TargetSpec:
+    name: str
+    aliases: tuple[str, ...]
+    track: str | None = None  # "LATEST", "NEXT", or None for base
+    nogil: bool = False
+
+
+TARGET_SPECS: dict[str, TargetSpec] = {
+    "base": TargetSpec("base", ("base",)),
+    "latest": TargetSpec("latest", ("latest", "stable"), track="LATEST", nogil=False),
+    "latest-nogil": TargetSpec(
+        "latest-nogil",
+        ("latest-nogil", "nogil", "stable-nogil"),
+        track="LATEST",
+        nogil=True,
+    ),
+    "next": TargetSpec("next", ("next", "experimental"), track="NEXT", nogil=False),
+    "next-nogil": TargetSpec(
+        "next-nogil",
+        ("next-nogil", "experimental-nogil"),
+        track="NEXT",
+        nogil=True,
+    ),
 }
+
+BUILD_TARGETS: tuple[str, ...] = tuple(TARGET_SPECS)
+PYTHON_VARIANTS: tuple[str, ...] = tuple(
+    name for name, spec in TARGET_SPECS.items() if spec.track is not None
+)
 
 
 def is_act_mode() -> bool:
@@ -39,7 +64,7 @@ def is_act_mode() -> bool:
 def parse_versions_env(path: Path = DEFAULT_VERSIONS_ENV) -> dict[str, str]:
     """Parse key=value pairs from ``versions.env`` using stdlib only."""
     values: dict[str, str] = {}
-    for raw_line in path.read_text().splitlines():
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -48,19 +73,52 @@ def parse_versions_env(path: Path = DEFAULT_VERSIONS_ENV) -> dict[str, str]:
     return values
 
 
-def tags_for_variant(
-    variant: str,
+def format_freethreaded_tag(tag: str) -> str:
+    """Format a Python version tag with the PEP 703 ``t`` ABI suffix.
+
+    Inserts ``t`` before ``-dev`` on synthetic branch tags (``3.17.0-dev`` -> ``3.17.0t-dev``)
+    and appends ``t`` otherwise (``3.15.3`` -> ``3.15.3t``, ``3.16.0a3`` -> ``3.16.0a3t``).
+    """
+    if "-" in tag:
+        head, tail = tag.split("-", 1)
+        return f"{head}t-{tail}"
+    return f"{tag}t"
+
+
+def format_py_tag(tag: str, *, nogil: bool = False) -> str:
+    """Format a ``py<version>`` image tag for GIL or free-threaded variants."""
+    version_token = format_freethreaded_tag(tag) if nogil else tag
+    return f"py{version_token}"
+
+
+def tags_for_target(
+    target: str,
     versions: dict[str, str],
+    *,
+    arch: str = "",
 ) -> list[str]:
-    """Return the full list of manifest tags for ``latest`` or ``next``."""
-    if variant not in VARIANT_ALIASES:
-        raise ValueError(
-            f"Unknown variant {variant!r}; expected one of {tuple(VARIANT_ALIASES)}"
-        )
-    prefix = variant.upper()
-    full_tag = versions[f"{prefix}_TAG"]
-    short_tag = versions[f"{prefix}_TAG_SHORT"]
-    return [*VARIANT_ALIASES[variant], f"py{full_tag}", f"py{short_tag}"]
+    """Return all image tags for ``target`` (with optional ``-<arch>`` suffix)."""
+    if target not in TARGET_SPECS:
+        raise ValueError(f"Unknown target {target!r}; expected one of {BUILD_TARGETS}")
+    spec = TARGET_SPECS[target]
+    arch_suffix = f"-{arch.lstrip('-')}" if arch else ""
+
+    if spec.track is None:
+        base_tags = list(spec.aliases)
+    else:
+        full_tag = versions[f"{spec.track}_TAG"]
+        short_tag = versions[f"{spec.track}_TAG_SHORT"]
+        base_tags = [
+            *spec.aliases,
+            format_py_tag(full_tag, nogil=spec.nogil),
+            format_py_tag(short_tag, nogil=spec.nogil),
+        ]
+
+    return [f"{tag}{arch_suffix}" for tag in base_tags]
+
+
+# Backwards-compatible alias for callers expecting Python-variant tag lookup
+tags_for_variant = tags_for_target
 
 
 def build_image(
@@ -75,19 +133,26 @@ def build_image(
     docker_dir: Path = DOCKER_DIR,
     dry_run: bool = False,
 ) -> list[str]:
-    """Build ``target`` (``base``, ``latest``, or ``next``) via ``docker buildx bake``.
+    """Build ``target`` via ``docker buildx bake``.
 
-    Loads ``versions.env`` into the subprocess environment so Compose variable
-    interpolation matches local ``docker compose`` runs identically.
+    Loads ``versions.env`` (plus computed ``LATEST_TAG_T`` / ``NEXT_TAG_T``)
+    into the subprocess environment so Compose variable interpolation matches
+    ``tags_for_target`` identically.
     """
-    if target not in BUILD_TARGETS:
+    if target not in TARGET_SPECS:
         raise ValueError(
             f"Unknown build target {target!r}; expected one of {BUILD_TARGETS}"
         )
 
     arch_suffix = f"-{arch.lstrip('-')}" if arch else ""
+    parsed_versions = parse_versions_env(versions_env)
+
     env = os.environ.copy()
-    env.update(parse_versions_env(versions_env))
+    env.update(parsed_versions)
+    if "LATEST_TAG" in parsed_versions:
+        env["LATEST_TAG_T"] = format_freethreaded_tag(parsed_versions["LATEST_TAG"])
+    if "NEXT_TAG" in parsed_versions:
+        env["NEXT_TAG_T"] = format_freethreaded_tag(parsed_versions["NEXT_TAG"])
     env["NAMESPACE"] = namespace
     env["ARCH_SUFFIX"] = arch_suffix
     env["PARALLEL"] = str(parallel)
@@ -112,63 +177,47 @@ def build_image(
     return cmd
 
 
-def wait_for_image(
-    image: str,
+def push_image(
+    target: str,
     *,
-    max_retries: int = 60,
-    retry_delay: float = 5.0,
+    namespace: str = "localhost/",
+    arch: str = "",
+    versions_env: Path = DEFAULT_VERSIONS_ENV,
     dry_run: bool = False,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> bool:
-    """Wait until ``image`` can be pulled via ``docker pull``.
+) -> list[list[str]]:
+    """Push all locally loaded tags for ``target`` to ``namespace``."""
+    versions = parse_versions_env(versions_env)
+    tags = tags_for_target(target, versions, arch=arch)
 
-    In ``dry_run`` mode (or under ``ACT=true``), logs the planned pull and
-    returns True without contacting a registry.
-    """
-    if dry_run:
-        print(f"[dry-run] Would wait for image: {image}")
-        return True
-
-    print(f"Waiting for image: {image}")
-    for attempt in range(1, max_retries + 1):
-        proc = subprocess.run(
-            ["docker", "pull", image],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            print(f"Image available: {image}")
-            return True
-        if attempt == max_retries:
-            total = int(max_retries * retry_delay)
-            print(
-                f"Timeout waiting for {image} after {total}s",
-                file=sys.stderr,
-            )
-            return False
-        print(f"Attempt {attempt}/{max_retries}: {image} not yet available. Waiting...")
-        sleep_fn(retry_delay)
-
-    return False
+    commands: list[list[str]] = []
+    for tag in tags:
+        ref = f"{namespace}{IMAGE_BASENAME}:{tag}"
+        cmd = ["docker", "push", ref]
+        commands.append(cmd)
+        if dry_run:
+            print(f"[dry-run] {' '.join(cmd)}")
+        else:
+            print(f"Pushing {ref}...")
+            subprocess.run(cmd, check=True)
+    return commands
 
 
 def create_manifests(
     image_repo: str,
-    variant: str,
+    target: str,
     *,
     versions_env: Path = DEFAULT_VERSIONS_ENV,
     arches: tuple[str, ...] = ("amd64", "arm64"),
     dry_run: bool = False,
 ) -> list[list[str]]:
-    """Create and push multi-arch manifests for ``variant`` (``latest`` or ``next``).
+    """Create and push multi-arch manifests for ``target`` across ``arches``.
 
     Returns the list of ``docker buildx imagetools create`` commands executed
     (or planned, when ``dry_run=True``).
     """
     versions = parse_versions_env(versions_env)
-    tags = tags_for_variant(variant, versions)
-    sources = [f"{image_repo}:{variant}-{arch}" for arch in arches]
+    tags = tags_for_target(target, versions)
+    sources = [f"{image_repo}:{target}-{arch}" for arch in arches]
 
     commands: list[list[str]] = []
     for tag in tags:
@@ -194,7 +243,7 @@ def create_manifests(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Docker registry & manifest helpers for here-be-dragons."
+        description="Docker build, push, and manifest helpers for here-be-dragons."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -215,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     build_parser.add_argument(
         "--push",
         action="store_true",
-        help="Push built image tags to the registry instead of loading locally.",
+        help="Push built image tags directly instead of loading locally.",
     )
     build_parser.add_argument(
         "--namespace",
@@ -241,18 +290,36 @@ def main(argv: list[str] | None = None) -> int:
         help="Print bake command without running (defaults to True when ACT=true).",
     )
 
-    wait_parser = subparsers.add_parser(
-        "wait-image",
-        help="Wait until a Docker image can be pulled.",
+    push_parser = subparsers.add_parser(
+        "push",
+        help="Push locally built tags for an image target.",
     )
-    wait_parser.add_argument("image", help="Full image reference to pull.")
-    wait_parser.add_argument("--max-retries", type=int, default=60)
-    wait_parser.add_argument("--retry-delay", type=float, default=5.0)
-    wait_parser.add_argument(
+    push_parser.add_argument(
+        "target",
+        choices=BUILD_TARGETS,
+        help="Target whose tags should be pushed.",
+    )
+    push_parser.add_argument(
+        "--namespace",
+        default="localhost/",
+        help="Image namespace prefix (default: localhost/).",
+    )
+    push_parser.add_argument(
+        "--arch",
+        default="",
+        help="Optional architecture suffix (e.g. amd64 or arm64).",
+    )
+    push_parser.add_argument(
+        "--versions-env",
+        type=Path,
+        default=DEFAULT_VERSIONS_ENV,
+        help="Path to versions.env.",
+    )
+    push_parser.add_argument(
         "--dry-run",
         action="store_true",
         default=is_act_mode(),
-        help="Skip registry pull (defaults to True when ACT=true).",
+        help="Print push commands without running (defaults to True when ACT=true).",
     )
 
     manifest_parser = subparsers.add_parser(
@@ -264,9 +331,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Registry + image name, e.g. ghcr.io/corbel-spatial/here-be-dragons",
     )
     manifest_parser.add_argument(
-        "variant",
-        choices=("latest", "next"),
-        help="Image variant to create manifests for.",
+        "target",
+        choices=BUILD_TARGETS,
+        help="Image target to create manifests for.",
     )
     manifest_parser.add_argument(
         "--versions-env",
@@ -296,19 +363,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.command == "wait-image":
-        ok = wait_for_image(
-            args.image,
-            max_retries=args.max_retries,
-            retry_delay=args.retry_delay,
+    if args.command == "push":
+        push_image(
+            args.target,
+            namespace=args.namespace,
+            arch=args.arch,
+            versions_env=args.versions_env,
             dry_run=args.dry_run,
         )
-        return 0 if ok else 1
+        return 0
 
     if args.command == "create-manifests":
         create_manifests(
             args.image_repo,
-            args.variant,
+            args.target,
             versions_env=args.versions_env,
             dry_run=args.dry_run,
         )

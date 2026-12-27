@@ -27,11 +27,15 @@ ruff = ">=0.17.1,<0.18"
 act = ">=0.2.99,<0.3"
 
 [tasks]
-build-base = "docker context use default && docker compose --project-directory docker --env-file versions.env --progress plain build base"
-build-latest = { cmd = "docker compose --project-directory docker --env-file versions.env --progress plain build latest", depends-on = ["build-base"] }
-build-next = { cmd = "docker compose --project-directory docker --env-file versions.env --progress plain build next", depends-on = ["build-base"] }
+build-base = "python scripts/docker_ops.py build base"
+build-latest = { cmd = "python scripts/docker_ops.py build latest", depends-on = ["build-base"] }
+build-latest-nogil = { cmd = "python scripts/docker_ops.py build latest-nogil", depends-on = ["build-base"] }
+build-next = { cmd = "python scripts/docker_ops.py build next", depends-on = ["build-base"] }
+build-next-nogil = { cmd = "python scripts/docker_ops.py build next-nogil", depends-on = ["build-base"] }
 latest = "docker run --rm --name here-be-dragons-latest -p 8080:8080 localhost/here-be-dragons:latest"
+latest-nogil = "docker run --rm --name here-be-dragons-latest-nogil -p 8080:8080 localhost/here-be-dragons:latest-nogil"
 next = "docker run --rm --name here-be-dragons-next -p 8080:8080 localhost/here-be-dragons:next"
+next-nogil = "docker run --rm --name here-be-dragons-next-nogil -p 8080:8080 localhost/here-be-dragons:next-nogil"
 update = "python scripts/update.py"
 
 [feature.docs]
@@ -44,7 +48,9 @@ tasks = { "docs" = "make -C docs html" }
 test = "pytest ./tests"
 test-network = "pytest -o addopts='' -m network ./tests"
 test-latest = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest --variant latest ./tests/test_post_build.py"
+test-latest-nogil = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest-nogil --variant latest-nogil ./tests/test_post_build.py"
 test-next = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next --variant next ./tests/test_post_build.py"
+test-next-nogil = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next-nogil --variant next-nogil ./tests/test_post_build.py"
 cov = "pytest --cov=./scripts --cov-report=term-missing"
 lint = "ruff check --fix && ruff format"
 lint-check = "ruff check && ruff format --check"
