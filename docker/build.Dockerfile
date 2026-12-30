@@ -231,7 +231,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --system geopy || echo "WARNING: geopy did not install"
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --system mapclassify || echo "WARNING: mapclassify did not install"
+    uv pip install --system --only-binary scipy,scikit-learn mapclassify || echo "WARNING: mapclassify did not install"
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --system matplotlib --no-binary matplotlib || echo "WARNING: matplotlib did not build"
 RUN --mount=type=cache,target=/root/.cache/uv \
