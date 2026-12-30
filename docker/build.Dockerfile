@@ -240,15 +240,19 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --system psycopg2 --no-binary psycopg2 || echo "WARNING: psycopg2 did not build"
 
 ARG MARIMO_VER
+# Require prebuilt wheels for heavy optional data engines (duckdb/polars/vegafusion)
+# so nogil/next variants fall back cleanly to marimo + lonboard instead of compiling
+# multi-GB Rust/C++ engines from source.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/root/.cargo/git \
+    HEAVY_WHEELS="--only-binary duckdb,polars-runtime-32,polars-runtime-64,vegafusion"; \
     if [ "${GIL}" = "0" ]; then \
-        uv pip install --system "marimo[recommended]==${MARIMO_VER}" lonboard || \
+        uv pip install --system ${HEAVY_WHEELS} "marimo[recommended]==${MARIMO_VER}" lonboard || \
         uv pip install --system "marimo==${MARIMO_VER}" lonboard; \
     else \
         PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 \
-            uv pip install --system "marimo[recommended]==${MARIMO_VER}" lonboard || \
+            uv pip install --system ${HEAVY_WHEELS} "marimo[recommended]==${MARIMO_VER}" lonboard || \
         PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 \
             uv pip install --system "marimo==${MARIMO_VER}" lonboard; \
     fi
