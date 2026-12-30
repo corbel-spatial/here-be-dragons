@@ -30,10 +30,10 @@ act = ">=0.2.99,<0.3"
 build-base = { cmd = "python scripts/docker_ops.py build base", description = "Build the internal base image (GEOS + PROJ + grids)" }
 build-deps-latest = { cmd = "python scripts/docker_ops.py build deps-latest", depends-on = ["build-base"], description = "Build the internal deps-latest image (GDAL + Arrow C++ for latest)" }
 build-deps-next = { cmd = "python scripts/docker_ops.py build deps-next", depends-on = ["build-base"], description = "Build the internal deps-next image (GDAL + Arrow C++ for next)" }
-build-latest = { cmd = "python scripts/docker_ops.py build latest", depends-on = ["build-base"], description = "Build the latest GIL image (depends on build-base)" }
-build-latest-nogil = { cmd = "python scripts/docker_ops.py build latest-nogil", depends-on = ["build-base"], description = "Build the latest free-threaded (no-GIL) image (depends on build-base)" }
-build-next = { cmd = "python scripts/docker_ops.py build next", depends-on = ["build-base"], description = "Build the next GIL image (depends on build-base)" }
-build-next-nogil = { cmd = "python scripts/docker_ops.py build next-nogil", depends-on = ["build-base"], description = "Build the next free-threaded (no-GIL) image (depends on build-base)" }
+build-latest = { cmd = "python scripts/docker_ops.py build latest", depends-on = ["build-deps-latest"], description = "Build the latest GIL image (depends on build-deps-latest)" }
+build-latest-nogil = { cmd = "python scripts/docker_ops.py build latest-nogil", depends-on = ["build-deps-latest"], description = "Build the latest free-threaded (no-GIL) image (depends on build-deps-latest)" }
+build-next = { cmd = "python scripts/docker_ops.py build next", depends-on = ["build-deps-next"], description = "Build the next GIL image (depends on build-deps-next)" }
+build-next-nogil = { cmd = "python scripts/docker_ops.py build next-nogil", depends-on = ["build-deps-next"], description = "Build the next free-threaded (no-GIL) image (depends on build-deps-next)" }
 latest = { cmd = "docker run --rm --name here-be-dragons-latest -p 8080:8080 localhost/here-be-dragons:latest", description = "Run the latest image on port 8080 (localhost/ namespace, no registry push)" }
 latest-nogil = { cmd = "docker run --rm --name here-be-dragons-latest-nogil -p 8080:8080 localhost/here-be-dragons:latest-nogil", description = "Run the latest free-threaded image on port 8080" }
 next = { cmd = "docker run --rm --name here-be-dragons-next -p 8080:8080 localhost/here-be-dragons:next", description = "Run the next image on port 8080" }
@@ -54,6 +54,11 @@ verify-latest = { cmd = "pytest -v -o addopts='' -m post_build --image localhost
 verify-latest-nogil = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest-nogil --variant latest-nogil ./tests/test_post_build.py", description = "Post-build verification for the latest free-threaded image (needs a docker daemon)" }
 verify-next = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next --variant next ./tests/test_post_build.py", description = "Post-build verification for the next image (needs a docker daemon)" }
 verify-next-nogil = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next-nogil --variant next-nogil ./tests/test_post_build.py", description = "Post-build verification for the next free-threaded image (needs a docker daemon)" }
+bench-latest = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:latest", description = "Run the benchmark suite inside the latest image" }
+bench-latest-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:latest-nogil --force-nogil", description = "Run the benchmark suite inside the latest free-threaded image (PYTHON_GIL=0)" }
+bench-next = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:next", description = "Run the benchmark suite inside the next image" }
+bench-next-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:next-nogil --force-nogil", description = "Run the benchmark suite inside the next free-threaded image (PYTHON_GIL=0)" }
+bench-compare = { cmd = "python scripts/benchmark_image.py --compare", description = "Compare two saved benchmark JSON reports (pass BASELINE.json CANDIDATE.json)" }
 cov = { cmd = "pytest --cov=./scripts --cov-report=term-missing", description = "Run tests with a coverage report on scripts/" }
 lint = { cmd = "ruff check --fix && ruff format", description = "Auto-fix lint issues and reformat" }
 lint-check = { cmd = "ruff check && ruff format --check", description = "Run lint + format checks without fixes" }
