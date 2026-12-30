@@ -1,5 +1,6 @@
 x-latest-args: &latest-args
-  BASE_IMAGE_TAG: base${ARCH_SUFFIX:-}
+  UBUNTU_TAG: ${UBUNTU_TAG:-rolling}
+  DEPS_IMAGE_TAG: deps-latest${ARCH_SUFFIX:-}
   ARROW_VER: ${ARROW_VER_LATEST}
   GDAL_VER: ${GDAL_VER_LATEST}
   MARIMO_VER: ${MARIMO_VER}
@@ -8,7 +9,8 @@ x-latest-args: &latest-args
   NAMESPACE: ${NAMESPACE:-localhost/}
 
 x-next-args: &next-args
-  BASE_IMAGE_TAG: base${ARCH_SUFFIX:-}
+  UBUNTU_TAG: ${UBUNTU_TAG:-rolling}
+  DEPS_IMAGE_TAG: deps-next${ARCH_SUFFIX:-}
   ARROW_VER: ${ARROW_VER_NEXT}
   GDAL_VER: ${GDAL_VER_NEXT}
   MARIMO_VER: ${MARIMO_VER}

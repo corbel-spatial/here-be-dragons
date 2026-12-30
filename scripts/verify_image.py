@@ -30,7 +30,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -364,23 +364,40 @@ def check_marimo_version() -> CheckResult:
     )
 
 
-def check_ldd_links(lib_root: Path = Path("/usr/local/lib")) -> CheckResult:
-    """Scan shared libraries under ``lib_root`` for broken dynamic links."""
+DEFAULT_LIB_ROOTS: tuple[Path, ...] = (Path("/usr/local/lib"), Path("/opt/python/lib"))
+
+
+def check_ldd_links(
+    lib_root: Path | Sequence[Path] | None = None,
+) -> CheckResult:
+    """Scan shared libraries under ``lib_root`` (or /usr/local/lib + /opt/python/lib)."""
     ldd_bin = shutil.which("ldd")
-    if ldd_bin is None or not lib_root.is_dir():
+    if lib_root is None:
+        roots = [p for p in DEFAULT_LIB_ROOTS if p.is_dir()]
+    elif isinstance(lib_root, Path):
+        roots = [lib_root] if lib_root.is_dir() else []
+    else:
+        roots = [p for p in lib_root if p.is_dir()]
+
+    if ldd_bin is None or not roots:
         return CheckResult(
             "ldd_links",
             True,
-            f"skipped (ldd={ldd_bin is not None}, dir_exists={lib_root.is_dir()})",
+            f"skipped (ldd={ldd_bin is not None}, roots={[str(r) for r in roots]})",
         )
 
     so_files = [
         str(p)
-        for p in lib_root.rglob("*.so*")
+        for root in roots
+        for p in root.rglob("*.so*")
         if p.is_file() and not p.is_symlink() and not p.name.endswith(".debug")
     ]
     if not so_files:
-        return CheckResult("ldd_links", True, f"checked=0 under {lib_root}")
+        return CheckResult(
+            "ldd_links",
+            True,
+            f"checked=0 under {[str(r) for r in roots]}",
+        )
 
     missing: list[str] = []
     batch_size = 64
