@@ -48,32 +48,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # https://github.com/prefix-dev/setup-pixi
-      - name: Setup Pixi
-        uses: prefix-dev/setup-pixi@v0.11.2
-        with:
-          pixi-version: v0.87.0
-          environments: dev
-          cache: true
-
       - name: Build ${{ inputs.variant }} (${{ matrix.arch }})
         run: >
           python3 scripts/docker_ops.py build "$VARIANT"
           --prod
           --namespace "${REGISTRY}/corbel-spatial/"
           --arch "$ARCH"
+          --parallel 4
 
       - name: Verify ${{ inputs.variant }} (${{ matrix.arch }})
         if: ${{ !env.ACT }}
         run: >
-          pixi run -e dev pytest -v -o addopts="" -m post_build
-          --image "${REGISTRY}/${IMAGE_NAME}:${VARIANT}${ARCH_SUFFIX}"
+          python3 scripts/docker_gate.py
+          --verify-variant "${REGISTRY}/${IMAGE_NAME}:${VARIANT}${ARCH_SUFFIX}"
           --variant "$VARIANT"
-          ./tests/test_post_build.py
 
       - name: Push verified ${{ inputs.variant }} (${{ matrix.arch }})
         run: >
           python3 scripts/docker_ops.py push "$VARIANT"
+          --primary-only
           --namespace "${REGISTRY}/corbel-spatial/"
           --arch "$ARCH"
 

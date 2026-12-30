@@ -23,6 +23,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -30,15 +31,27 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import docker_ops
+
 REPO_ROOT = Path(__file__).parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
 TESTS = REPO_ROOT / "tests"
 DOCKER_DIR = REPO_ROOT / "docker"
 VERSIONS_ENV = REPO_ROOT / "versions.env"
 
-# Dependency order: ``base`` must build before the Python variants.
-TARGETS: tuple[str, ...] = ("base", "latest", "latest-nogil", "next", "next-nogil")
-VARIANT_TARGETS = tuple(t for t in TARGETS if t != "base")
+# Dependency order: ``base`` -> ``deps-*`` -> Python variants.
+TARGETS: tuple[str, ...] = (
+    "base",
+    "deps-latest",
+    "deps-next",
+    "latest",
+    "latest-nogil",
+    "next",
+    "next-nogil",
+)
+VARIANT_TARGETS = tuple(
+    t for t in TARGETS if t not in {"base", "deps-latest", "deps-next"}
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -170,6 +183,90 @@ def base_verify_command(
         "-ec",
         _BASE_VERIFY_PROBE,
     ]
+
+
+_DEPS_VERIFY_PROBE = (
+    'actual_gdal="$(gdal-config --version)"\n'
+    'echo "GDAL=$actual_gdal" >&2\n'
+    'expected_core="${EXPECTED_GDAL#v}"\n'
+    '[[ "$actual_gdal" == *"$expected_core"* ]]\n'
+    'raster_formats="$(gdalinfo --formats)"\n'
+    'vector_formats="$(ogrinfo --formats)"\n'
+    'grep -q "GTiff" <<<"$raster_formats"\n'
+    'grep -q "GPKG" <<<"$raster_formats"\n'
+    'grep -q "HTTP" <<<"$raster_formats"\n'
+    'grep -q "PostgreSQL" <<<"$vector_formats"\n'
+    "test -n \"$(find /usr/local/lib -maxdepth 1 -name 'libarrow.so*' -print -quit)\"\n"
+    "test -n \"$(find /usr/local/lib -maxdepth 1 -name 'libparquet.so*' -print -quit)\"\n"
+    'missing="$({ find /usr/local/lib -name "*.so*" -type f; '
+    "find /usr/local/bin -type f -executable; } | "
+    'while IFS= read -r b; do ldd "$b" 2>/dev/null || true; done | '
+    'grep "not found" || true)"\n'
+    'if [ -n "$missing" ]; then echo "Missing shared libraries:" >&2; '
+    'echo "$missing" >&2; exit 1; fi'
+)
+
+
+def deps_verify_command(
+    image: str,
+    *,
+    track: str,
+    versions: dict[str, str],
+) -> list[str]:
+    """Verify an internal deps-{latest,next} image (GDAL + CURL/PG + Arrow + ldd)."""
+    suffix = track.upper()
+    if suffix not in {"LATEST", "NEXT"}:
+        raise ValueError(f"Unknown track {track!r}; expected 'latest' or 'next'")
+    gdal = versions.get(f"GDAL_VER_{suffix}", "")
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "-e",
+        f"EXPECTED_GDAL={gdal}",
+        image,
+        "bash",
+        "-ec",
+        _DEPS_VERIFY_PROBE,
+    ]
+
+
+def expected_env_for_variant(
+    variant: str,
+    versions: dict[str, str],
+) -> dict[str, str]:
+    """Build EXPECTED_* environment variables for in-container verify_image.py."""
+    if variant not in docker_ops.TARGET_SPECS:
+        raise ValueError(f"Unknown variant {variant!r}")
+    spec = docker_ops.TARGET_SPECS[variant]
+    if spec.track is None:
+        raise ValueError(f"Target {variant!r} is not a Python image variant")
+    suffix = spec.track
+    return {
+        "EXPECTED_GEOS": versions.get("GEOS_VER", ""),
+        "EXPECTED_PROJ": versions.get("PROJ_VER", ""),
+        "EXPECTED_GDAL": versions.get(f"GDAL_VER_{suffix}", ""),
+        "EXPECTED_ARROW": versions.get(f"ARROW_VER_{suffix}", ""),
+        "EXPECTED_PYTHON": versions.get(f"PYTHON_VER_{suffix}", ""),
+        "EXPECTED_PYTHON_FALLBACK": versions.get(f"{suffix}_TAG_SHORT", ""),
+        "EXPECTED_MARIMO": versions.get("MARIMO_VER", ""),
+        "EXPECTED_GIL_DISABLED": "1" if spec.nogil else "0",
+    }
+
+
+def variant_verify_command(
+    image: str,
+    *,
+    variant: str,
+    versions: dict[str, str],
+) -> list[str]:
+    """Stdlib docker command running scripts/verify_image.py --json inside ``image``."""
+    env_vars = expected_env_for_variant(variant, versions)
+    cmd = ["docker", "run", "--rm", "-i", "-e", "MPLCONFIGDIR=/tmp/mpl"]
+    for key, val in env_vars.items():
+        cmd.extend(["-e", f"{key}={val}"])
+    cmd.extend([image, "python", "-", "--json"])
+    return cmd
 
 
 def compose_validation_command(
@@ -318,11 +415,19 @@ def phase_docker(targets: Sequence[str], args: argparse.Namespace) -> bool:
         elif target == "base":
             image = f"{args.namespace}here-be-dragons:base{arch_suffix}"
             _run(base_verify_command(image, arch=args.arch, versions=versions))
+        elif target in {"deps-latest", "deps-next"}:
+            track = target.removeprefix("deps-")
+            image = f"{args.namespace}here-be-dragons:{target}{arch_suffix}"
+            _run(deps_verify_command(image, track=track, versions=versions))
         else:
             image = f"{args.namespace}here-be-dragons:{target}{arch_suffix}"
             _run(post_build_command(image, variant=target, arch=args.arch))
 
-        if args.push and not args.skip_manifest:
+        if (
+            args.push
+            and not args.skip_manifest
+            and target in docker_ops.PYTHON_VARIANTS
+        ):
             _run(manifest_command(args.repo, target))
 
         print(f"{target} OK\n")
@@ -342,6 +447,55 @@ def verify_base_image(image: str, *, dry_run: bool = False) -> bool:
     return True
 
 
+def verify_deps_image(image: str, *, track: str, dry_run: bool = False) -> bool:
+    """Verify an already-built deps-{latest,next} image against versions.env."""
+    versions = load_versions_env()
+    cmd = deps_verify_command(image, track=track, versions=versions)
+    if dry_run:
+        print(f"[dry-run] {' '.join(cmd)}")
+        return True
+    if not _require_docker():
+        return False
+    _run(cmd)
+    return True
+
+
+def verify_variant_image(image: str, *, variant: str, dry_run: bool = False) -> bool:
+    """Verify a built Python variant image via stdlib verify_image.py (no Pixi/pytest)."""
+    versions = load_versions_env()
+    cmd = variant_verify_command(image, variant=variant, versions=versions)
+    if dry_run:
+        print(f"[dry-run] {' '.join(cmd)} < {SCRIPTS / 'verify_image.py'}")
+        return True
+    if not _require_docker():
+        return False
+
+    print(f"$ {' '.join(cmd)} < scripts/verify_image.py")
+    proc = subprocess.run(
+        cmd,
+        input=(SCRIPTS / "verify_image.py").read_text(encoding="utf-8"),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if not proc.stdout.strip():
+        print(
+            f"ERROR: {image!r} produced no JSON output (exit={proc.returncode}):\n"
+            f"{proc.stderr}",
+            file=sys.stderr,
+        )
+        return False
+
+    payload = json.loads(proc.stdout)
+    all_passed = True
+    for item in payload["checks"]:
+        status = "PASS" if item["passed"] else "FAIL"
+        print(f"[{status}] {item['name']}: {item['detail']}")
+        if not item["passed"]:
+            all_passed = False
+    return all_passed and proc.returncode == 0
+
+
 # --------------------------------------------------------------------------- #
 # Entry point.
 # --------------------------------------------------------------------------- #
@@ -354,6 +508,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--verify-base",
         metavar="IMAGE",
         help="Verify an already-built base image against versions.env and exit.",
+    )
+    g.add_argument(
+        "--verify-deps",
+        metavar="IMAGE",
+        help="Verify an already-built deps-{latest,next} image against versions.env and exit.",
+    )
+    g.add_argument(
+        "--track",
+        choices=("latest", "next"),
+        help="Track for --verify-deps (latest or next).",
+    )
+    g.add_argument(
+        "--verify-variant",
+        metavar="IMAGE",
+        help="Verify an already-built Python variant image using stdlib verify_image.py.",
+    )
+    g.add_argument(
+        "--variant",
+        choices=docker_ops.PYTHON_VARIANTS,
+        help="Variant name for --verify-variant.",
     )
 
     o = p.add_argument_group("output")
@@ -412,6 +586,32 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify_base:
         return 0 if verify_base_image(args.verify_base, dry_run=args.dry_run) else 1
+
+    if args.verify_deps:
+        if not args.track:
+            print(
+                "ERROR: --verify-deps requires --track (latest|next)", file=sys.stderr
+            )
+            return 2
+        return (
+            0
+            if verify_deps_image(
+                args.verify_deps, track=args.track, dry_run=args.dry_run
+            )
+            else 1
+        )
+
+    if args.verify_variant:
+        if not args.variant:
+            print("ERROR: --verify-variant requires --variant", file=sys.stderr)
+            return 2
+        return (
+            0
+            if verify_variant_image(
+                args.verify_variant, variant=args.variant, dry_run=args.dry_run
+            )
+            else 1
+        )
 
     only_target = args.target is not None
 

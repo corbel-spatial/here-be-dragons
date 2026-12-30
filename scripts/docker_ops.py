@@ -12,9 +12,11 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,6 +58,11 @@ BUILD_TARGETS: tuple[str, ...] = tuple(TARGET_SPECS)
 PYTHON_VARIANTS: tuple[str, ...] = tuple(
     name for name, spec in TARGET_SPECS.items() if spec.track is not None
 )
+
+
+def default_parallel() -> int:
+    """Return a conservative default build parallelism based on host CPU count."""
+    return max(1, os.cpu_count() or 4)
 
 
 def is_act_mode() -> bool:
@@ -130,7 +137,7 @@ def build_image(
     push: bool = False,
     namespace: str = "localhost/",
     arch: str = "",
-    parallel: int = 8,
+    parallel: int | None = None,
     versions_env: Path = DEFAULT_VERSIONS_ENV,
     docker_dir: Path = DOCKER_DIR,
     dry_run: bool = False,
@@ -147,6 +154,7 @@ def build_image(
         )
 
     arch_suffix = f"-{arch.lstrip('-')}" if arch else ""
+    effective_parallel = default_parallel() if parallel is None else parallel
     parsed_versions = parse_versions_env(versions_env)
 
     env = os.environ.copy()
@@ -157,7 +165,7 @@ def build_image(
         env["NEXT_TAG_T"] = format_freethreaded_tag(parsed_versions["NEXT_TAG"])
     env["NAMESPACE"] = namespace
     env["ARCH_SUFFIX"] = arch_suffix
-    env["PARALLEL"] = str(parallel)
+    env["PARALLEL"] = str(effective_parallel)
 
     cmd = ["docker", "buildx", "bake", "-f", "docker-compose.yml"]
     if prod:
@@ -184,12 +192,19 @@ def push_image(
     *,
     namespace: str = "localhost/",
     arch: str = "",
+    primary_only: bool = False,
     versions_env: Path = DEFAULT_VERSIONS_ENV,
     dry_run: bool = False,
 ) -> list[list[str]]:
-    """Push all locally loaded tags for ``target`` to ``namespace``."""
+    """Push locally loaded tags for ``target`` to ``namespace``.
+
+    When ``primary_only=True``, only the primary ``<target>[-<arch>]`` tag is
+    pushed (used in CI before ``create-manifests`` publishes multi-arch aliases).
+    """
     versions = parse_versions_env(versions_env)
     tags = tags_for_target(target, versions, arch=arch)
+    if primary_only:
+        tags = tags[:1]
 
     commands: list[list[str]] = []
     for tag in tags:
@@ -202,6 +217,164 @@ def push_image(
             print(f"Pushing {ref}...")
             subprocess.run(cmd, check=True)
     return commands
+
+
+def parse_versions_env_text(content: str) -> dict[str, str]:
+    """Parse key=value pairs from raw ``versions.env`` text."""
+    values: dict[str, str] = {}
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def diff_versions_env_keys(old_text: str, new_text: str) -> set[str]:
+    """Return keys whose values changed between two ``versions.env`` snapshots."""
+    old = parse_versions_env_text(old_text)
+    new = parse_versions_env_text(new_text)
+    return {k for k in (old.keys() | new.keys()) if old.get(k) != new.get(k)}
+
+
+def plan_targets(
+    changed_files: Iterable[str],
+    changed_env_keys: Iterable[str] = (),
+    *,
+    dispatch_target: str | None = None,
+) -> dict[str, bool]:
+    """Decide which of the 7 DAG targets need to build for a push or dispatch."""
+    plan = {
+        "base": False,
+        "deps_latest": False,
+        "deps_next": False,
+        "latest": False,
+        "latest_nogil": False,
+        "next": False,
+        "next_nogil": False,
+    }
+    if dispatch_target:
+        if dispatch_target == "all":
+            return dict.fromkeys(plan, True)
+        key = dispatch_target.replace("-", "_")
+        if key not in plan:
+            raise ValueError(
+                f"Unknown dispatch target {dispatch_target!r}; expected 'all' or one of {BUILD_TARGETS}"
+            )
+        plan[key] = True
+        return plan
+
+    files = set(changed_files)
+    keys = set(changed_env_keys)
+
+    full_rebuild_files = {
+        "docker/base.Dockerfile",
+        "docker/docker-compose.yml",
+        "docker/docker-compose.prod.yml",
+        "scripts/docker_ops.py",
+        ".github/workflows/build.yml",
+    }
+    deps_rebuild_files = {
+        "docker/deps.Dockerfile",
+        ".github/workflows/_deps.yml",
+    }
+    variant_rebuild_files = {
+        "docker/build.Dockerfile",
+        "docker/here-be-dragons.py",
+        "scripts/verify_image.py",
+        "scripts/docker_gate.py",
+        "tests/conftest.py",
+        "tests/test_post_build.py",
+        ".github/workflows/_variant.yml",
+    }
+
+    if (files & full_rebuild_files) or (keys & {"UBUNTU_TAG", "GEOS_VER", "PROJ_VER"}):
+        return dict.fromkeys(plan, True)
+
+    if files & deps_rebuild_files:
+        plan["deps_latest"] = True
+        plan["deps_next"] = True
+
+    if keys & {"GDAL_VER_LATEST", "ARROW_VER_LATEST"}:
+        plan["deps_latest"] = True
+    if keys & {"GDAL_VER_NEXT", "ARROW_VER_NEXT"}:
+        plan["deps_next"] = True
+
+    if (files & variant_rebuild_files) or ("MARIMO_VER" in keys):
+        plan["latest"] = True
+        plan["latest_nogil"] = True
+        plan["next"] = True
+        plan["next_nogil"] = True
+
+    if keys & {"PYTHON_VER_LATEST", "LATEST_TAG", "LATEST_TAG_SHORT"}:
+        plan["latest"] = True
+        plan["latest_nogil"] = True
+    if keys & {"PYTHON_VER_NEXT", "NEXT_TAG", "NEXT_TAG_SHORT"}:
+        plan["next"] = True
+        plan["next_nogil"] = True
+
+    # Propagate downstream dependencies from rebuilt deps-* tiers
+    if plan["deps_latest"]:
+        plan["latest"] = True
+        plan["latest_nogil"] = True
+    if plan["deps_next"]:
+        plan["next"] = True
+        plan["next_nogil"] = True
+
+    return plan
+
+
+def detect_changes(
+    *,
+    base_ref: str = "",
+    head_ref: str = "HEAD",
+    dispatch_target: str | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, bool]:
+    """Compute target build flags using git diff between ``base_ref`` and ``head_ref``."""
+    if dispatch_target:
+        return plan_targets((), (), dispatch_target=dispatch_target)
+
+    zero_sha = "0" * 40
+    if not base_ref or base_ref == zero_sha:
+        return plan_targets((), (), dispatch_target="all")
+
+    diff_proc = subprocess.run(
+        ["git", "diff", "--name-only", f"{base_ref}..{head_ref}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if diff_proc.returncode != 0:
+        return plan_targets((), (), dispatch_target="all")
+
+    changed_files = [
+        line.strip() for line in diff_proc.stdout.splitlines() if line.strip()
+    ]
+    changed_keys: set[str] = set()
+    if "versions.env" in changed_files:
+        old_proc = subprocess.run(
+            ["git", "show", f"{base_ref}:versions.env"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        new_proc = subprocess.run(
+            ["git", "show", f"{head_ref}:versions.env"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if old_proc.returncode == 0 and new_proc.returncode == 0:
+            changed_keys = diff_versions_env_keys(old_proc.stdout, new_proc.stdout)
+        else:
+            return plan_targets((), (), dispatch_target="all")
+
+    return plan_targets(changed_files, changed_keys)
 
 
 def create_manifests(
@@ -278,7 +451,12 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="Optional architecture tag (e.g. amd64 or arm64; sets ARCH_SUFFIX).",
     )
-    build_parser.add_argument("--parallel", type=int, default=8)
+    build_parser.add_argument(
+        "--parallel",
+        type=int,
+        default=None,
+        help="Compilation parallelism (defaults to host CPU count).",
+    )
     build_parser.add_argument(
         "--versions-env",
         type=Path,
@@ -310,6 +488,11 @@ def main(argv: list[str] | None = None) -> int:
         "--arch",
         default="",
         help="Optional architecture suffix (e.g. amd64 or arm64).",
+    )
+    push_parser.add_argument(
+        "--primary-only",
+        action="store_true",
+        help="Push only the primary <target>[-<arch>] tag (skip alias tags).",
     )
     push_parser.add_argument(
         "--versions-env",
@@ -350,6 +533,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Print commands without pushing (defaults to True when ACT=true).",
     )
 
+    detect_parser = subparsers.add_parser(
+        "detect-changes",
+        help="Determine which DAG targets must rebuild for a git push or workflow_dispatch.",
+    )
+    detect_parser.add_argument("--base-ref", default="")
+    detect_parser.add_argument("--head-ref", default="HEAD")
+    detect_parser.add_argument("--target", default="")
+    detect_parser.add_argument(
+        "--github-output",
+        type=Path,
+        default=None,
+        help="Optional path to $GITHUB_OUTPUT to append boolean target flags.",
+    )
+
     args = parser.parse_args(argv)
 
     if args.command == "build":
@@ -370,6 +567,7 @@ def main(argv: list[str] | None = None) -> int:
             args.target,
             namespace=args.namespace,
             arch=args.arch,
+            primary_only=args.primary_only,
             versions_env=args.versions_env,
             dry_run=args.dry_run,
         )
@@ -382,6 +580,19 @@ def main(argv: list[str] | None = None) -> int:
             versions_env=args.versions_env,
             dry_run=args.dry_run,
         )
+        return 0
+
+    if args.command == "detect-changes":
+        plan = detect_changes(
+            base_ref=args.base_ref,
+            head_ref=args.head_ref,
+            dispatch_target=args.target or None,
+        )
+        print(json.dumps(plan, indent=2))
+        if args.github_output is not None:
+            lines = [f"{k}={'true' if v else 'false'}\n" for k, v in plan.items()]
+            with args.github_output.open("a", encoding="utf-8") as fh:
+                fh.writelines(lines)
         return 0
 
     return 2  # pragma: no cover

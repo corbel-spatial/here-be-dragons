@@ -7,6 +7,10 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -37,6 +41,6 @@ jobs:
         run: |
           docker compose --project-directory docker --env-file versions.env config -q
           NAMESPACE=ghcr.io/corbel-spatial/ docker compose --project-directory docker -f docker/docker-compose.yml -f docker/docker-compose.prod.yml --env-file versions.env config -q
-          for TARGET in base latest latest-nogil next next-nogil; do
+          for TARGET in base deps-latest deps-next latest latest-nogil next next-nogil; do
             python3 scripts/docker_ops.py build "$TARGET" --prod --namespace ghcr.io/corbel-spatial/ --arch amd64 --dry-run
           done

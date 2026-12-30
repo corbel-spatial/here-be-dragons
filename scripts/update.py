@@ -1,7 +1,9 @@
 import json
+import os
 import re
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
@@ -239,12 +241,45 @@ class Package:
             self.modified = True
 
         if not next_version and self.next_version and self.requires_next:
+            # When PYTHON_VER_NEXT is already 'main', self.next_version parses as
+            # an empty Version(); avoid flagging a spurious modification on re-runs.
+            already_main = self.name == "PYTHON" and self.next_version.is_empty
             self.next_version = latest_version
-            self.modified = True
+            if not already_main:
+                self.modified = True
 
         if next_version and next_version != self.next_version:
             self.next_version = next_version
             self.modified = True
+
+    @staticmethod
+    def _fetch_tag_names_api(owner: str, repo: str) -> list[str] | None:
+        """Fetch up to 100 tags via the GitHub REST API (avoids 10-entry Atom truncation)."""
+        api_url = f"https://api.github.com/repos/{owner}/{repo}/tags?per_page=100"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "here-be-dragons-updater",
+        }
+        if token := os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(api_url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            print(
+                f"GitHub API tag fetch failed for {owner}/{repo} ({exc}); "
+                "falling back to tags.atom",
+                file=sys.stderr,
+            )
+            return None
+        if not isinstance(payload, list):
+            return None
+        return [
+            str(entry["name"])
+            for entry in payload
+            if isinstance(entry, dict) and entry.get("name")
+        ]
 
     @staticmethod
     def _fetch_tags(
@@ -258,28 +293,43 @@ class Package:
         build_pattern: str | None = None,
         prerelease_pattern: str | None = None,
     ) -> tuple[Version, Version | None]:
-        url = f"https://github.com/{owner}/{repo}/tags.atom"
+        raw_tags: list[str] = []
 
-        # GitHub Atom feeds from trusted repo URLs; CPython's bundled expat >= 2.8.5
-        # does not resolve external entities by default.
-        if out_path is None:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                file = Path(tmpdir) / f"{repo.upper()}_tags.atom"
-                urllib.request.urlretrieve(url, file)
-                root = ET.parse(file).getroot()
+        # Offline / fixture mode: read cached *_tags.atom when already present on disk.
+        cached_atom = (
+            out_path / f"{repo.upper()}_tags.atom" if out_path is not None else None
+        )
+        if cached_atom is not None and cached_atom.exists():
+            root = ET.parse(cached_atom).getroot()
+            namespaces = {"atom": "http://www.w3.org/2005/Atom"}
+            for entry in root.findall("atom:entry", namespaces):
+                link = entry.find("atom:link", namespaces)
+                if link is None or (href := link.get("href")) is None:
+                    continue
+                raw_tags.append(href.split("/")[-1])
         else:
-            file = out_path / f"{repo.upper()}_tags.atom"
-            if not file.exists():
-                urllib.request.urlretrieve(url, file)
-            root = ET.parse(file).getroot()
+            api_tags = Package._fetch_tag_names_api(owner, repo)
+            if api_tags:
+                raw_tags = api_tags
+            else:
+                url = f"https://github.com/{owner}/{repo}/tags.atom"
+                if cached_atom is None:
+                    with tempfile.TemporaryDirectory() as tmpdir:
+                        file = Path(tmpdir) / f"{repo.upper()}_tags.atom"
+                        urllib.request.urlretrieve(url, file)
+                        root = ET.parse(file).getroot()
+                else:
+                    urllib.request.urlretrieve(url, cached_atom)
+                    root = ET.parse(cached_atom).getroot()
+                namespaces = {"atom": "http://www.w3.org/2005/Atom"}
+                for entry in root.findall("atom:entry", namespaces):
+                    link = entry.find("atom:link", namespaces)
+                    if link is None or (href := link.get("href")) is None:
+                        continue
+                    raw_tags.append(href.split("/")[-1])
 
-        namespaces = {"atom": "http://www.w3.org/2005/Atom"}
         versions: list[Version] = []
-        for entry in root.findall("atom:entry", namespaces):
-            link = entry.find("atom:link", namespaces)
-            if link is None or (href := link.get("href")) is None:
-                continue
-            tag = href.split("/")[-1]
+        for tag in raw_tags:
             try:
                 parsed = Version(
                     s=tag,

@@ -50,6 +50,8 @@ platforms = ["linux-64"]
 test = { cmd = "pytest ./tests", description = "Run the full unit-test suite (docker gates deselected)" }
 test-network = { cmd = "pytest -o addopts='' -m network ./tests", description = "Run network/egress tests (ACT-guarded in CI)" }
 verify-base = { cmd = "python scripts/docker_gate.py --verify-base localhost/here-be-dragons:base", description = "Post-build verification for the base image (needs a docker daemon)" }
+verify-deps-latest = { cmd = "python scripts/docker_gate.py --verify-deps localhost/here-be-dragons:deps-latest --track latest", description = "Post-build verification for deps-latest (GDAL + Arrow C++)" }
+verify-deps-next = { cmd = "python scripts/docker_gate.py --verify-deps localhost/here-be-dragons:deps-next --track next", description = "Post-build verification for deps-next (GDAL + Arrow C++)" }
 verify-latest = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest --variant latest ./tests/test_post_build.py", description = "Post-build verification for the latest image (needs a docker daemon)" }
 verify-latest-nogil = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest-nogil --variant latest-nogil ./tests/test_post_build.py", description = "Post-build verification for the latest free-threaded image (needs a docker daemon)" }
 verify-next = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next --variant next ./tests/test_post_build.py", description = "Post-build verification for the next image (needs a docker daemon)" }

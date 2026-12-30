@@ -277,3 +277,86 @@ def test_main_cli_subcommands_respect_act_env(
         )
 
     mock_run.assert_not_called()
+
+
+def test_push_image_primary_only(tmp_path: Path) -> None:
+    env_file = tmp_path / "versions.env"
+    env_file.write_text("LATEST_TAG=3.15.3\nLATEST_TAG_SHORT=3.15\n")
+    with patch("docker_ops.subprocess.run") as mock_run:
+        cmds = docker_ops.push_image(
+            "latest-nogil",
+            namespace="ghcr.io/corbel-spatial/",
+            arch="amd64",
+            primary_only=True,
+            versions_env=env_file,
+            dry_run=True,
+        )
+    mock_run.assert_not_called()
+    assert cmds == [
+        [
+            "docker",
+            "push",
+            "ghcr.io/corbel-spatial/here-be-dragons:latest-nogil-amd64",
+        ]
+    ]
+
+
+def test_plan_targets_selective_change_detection() -> None:
+    # MARIMO_VER only -> rebuild only the 4 Python variants (skip base & deps-*)
+    marimo_plan = docker_ops.plan_targets(["versions.env"], ["MARIMO_VER"])
+    assert marimo_plan == {
+        "base": False,
+        "deps_latest": False,
+        "deps_next": False,
+        "latest": True,
+        "latest_nogil": True,
+        "next": True,
+        "next_nogil": True,
+    }
+
+    # PYTHON_VER_NEXT only -> rebuild only next + next-nogil
+    py_next_plan = docker_ops.plan_targets(["versions.env"], ["PYTHON_VER_NEXT"])
+    assert py_next_plan == {
+        "base": False,
+        "deps_latest": False,
+        "deps_next": False,
+        "latest": False,
+        "latest_nogil": False,
+        "next": True,
+        "next_nogil": True,
+    }
+
+    # GDAL_VER_LATEST -> rebuild deps-latest + latest + latest-nogil
+    gdal_latest_plan = docker_ops.plan_targets(["versions.env"], ["GDAL_VER_LATEST"])
+    assert gdal_latest_plan == {
+        "base": False,
+        "deps_latest": True,
+        "deps_next": False,
+        "latest": True,
+        "latest_nogil": True,
+        "next": False,
+        "next_nogil": False,
+    }
+
+    # PROJ_VER -> full rebuild of all 7 targets
+    proj_plan = docker_ops.plan_targets(["versions.env"], ["PROJ_VER"])
+    assert all(proj_plan.values())
+
+    # workflow_dispatch for single target
+    dispatch_plan = docker_ops.plan_targets([], [], dispatch_target="deps-next")
+    assert dispatch_plan["deps_next"] is True
+    assert sum(dispatch_plan.values()) == 1
+
+
+def test_detect_changes_cli_writes_github_output(tmp_path: Path) -> None:
+    gh_out = tmp_path / "github_output.txt"
+    rc = docker_ops.main(
+        ["detect-changes", "--target", "latest-nogil", "--github-output", str(gh_out)]
+    )
+    assert rc == 0
+    lines = dict(
+        line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines()
+    )
+    assert lines["latest_nogil"] == "true"
+    assert lines["base"] == "false"
+    assert lines["deps_latest"] == "false"

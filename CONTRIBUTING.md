@@ -20,3 +20,14 @@ pixi run verify-latest-nogil
 pixi run build-next-nogil --parallel 4
 pixi run verify-next-nogil
 ```
+
+You can also run the standalone benchmark suite and compare images or saved JSON reports:
+
+```shell
+pixi run bench-latest
+pixi run bench-latest-nogil
+python scripts/benchmark_image.py \
+    --image localhost/here-be-dragons:latest \
+    --compare-image localhost/here-be-dragons:latest-nogil \
+    --force-nogil
+```

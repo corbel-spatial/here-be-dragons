@@ -237,13 +237,22 @@ def test_phase_docker_local_skips_manifest_and_push_does_not_double_push(
     assert cmds[0][2:4] == ["build", "base"]
     assert cmds[1][0:2] == ["docker", "run"]
 
-    push_args = build_parser().parse_args(["--target", "base", "--push"])
+    push_base_args = build_parser().parse_args(["--target", "base", "--push"])
     with patch.object(docker_gate, "_run") as mock_run:
-        assert docker_gate.phase_docker(["base"], push_args) is True
+        assert docker_gate.phase_docker(["base"], push_base_args) is True
     cmds = [call.args[0] for call in mock_run.call_args_list]
-    assert len(cmds) == 2  # build --push + create-manifests, NO redundant docker push
+    assert (
+        len(cmds) == 1
+    )  # internal base: build --push only, NO manifest, NO double push
     assert "--push" in cmds[0]
-    assert cmds[1][2:4] == ["create-manifests", push_args.repo]
+
+    push_var_args = build_parser().parse_args(["--target", "latest", "--push"])
+    with patch.object(docker_gate, "_run") as mock_run:
+        assert docker_gate.phase_docker(["latest"], push_var_args) is True
+    cmds = [call.args[0] for call in mock_run.call_args_list]
+    assert len(cmds) == 2  # user-facing variant: build --push + create-manifests
+    assert "--push" in cmds[0]
+    assert cmds[1][2:4] == ["create-manifests", push_var_args.repo]
 
 
 def test_verify_base_cli_dry_run(capsys: pytest.CaptureFixture) -> None:
@@ -254,6 +263,36 @@ def test_verify_base_cli_dry_run(capsys: pytest.CaptureFixture) -> None:
     out = capsys.readouterr().out
     assert "[dry-run]" in out
     assert "localhost/here-be-dragons:base" in out
+
+
+def test_verify_deps_and_variant_cli_dry_run(capsys: pytest.CaptureFixture) -> None:
+    rc_deps = docker_gate.main(
+        [
+            "--verify-deps",
+            "localhost/here-be-dragons:deps-latest",
+            "--track",
+            "latest",
+            "--dry-run",
+        ]
+    )
+    assert rc_deps == 0
+    out_deps = capsys.readouterr().out
+    assert "EXPECTED_GDAL=" in out_deps
+    assert "localhost/here-be-dragons:deps-latest" in out_deps
+
+    rc_var = docker_gate.main(
+        [
+            "--verify-variant",
+            "localhost/here-be-dragons:latest-nogil",
+            "--variant",
+            "latest-nogil",
+            "--dry-run",
+        ]
+    )
+    assert rc_var == 0
+    out_var = capsys.readouterr().out
+    assert "EXPECTED_GIL_DISABLED=1" in out_var
+    assert "verify_image.py" in out_var
 
 
 def test_phase_docker_single_target_dry_run(capsys: pytest.CaptureFixture) -> None:

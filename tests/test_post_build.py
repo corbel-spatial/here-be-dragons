@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 import docker_ops
-import dotenv
 import pytest
 import verify_image
 
@@ -41,16 +40,16 @@ def _expected_env_for_variant(
     if spec.track is None:
         raise ValueError(f"Target {variant!r} is not a Python image variant")
 
-    vers = dotenv.dotenv_values(versions_env)
+    vers = docker_ops.parse_versions_env(versions_env)
     suffix = spec.track
     return {
-        "EXPECTED_GEOS": vers["GEOS_VER"] or "",
-        "EXPECTED_PROJ": vers["PROJ_VER"] or "",
-        "EXPECTED_GDAL": vers[f"GDAL_VER_{suffix}"] or "",
-        "EXPECTED_ARROW": vers[f"ARROW_VER_{suffix}"] or "",
-        "EXPECTED_PYTHON": vers[f"PYTHON_VER_{suffix}"] or "",
-        "EXPECTED_PYTHON_FALLBACK": vers[f"{suffix}_TAG_SHORT"] or "",
-        "EXPECTED_MARIMO": vers["MARIMO_VER"] or "",
+        "EXPECTED_GEOS": vers.get("GEOS_VER", ""),
+        "EXPECTED_PROJ": vers.get("PROJ_VER", ""),
+        "EXPECTED_GDAL": vers.get(f"GDAL_VER_{suffix}", ""),
+        "EXPECTED_ARROW": vers.get(f"ARROW_VER_{suffix}", ""),
+        "EXPECTED_PYTHON": vers.get(f"PYTHON_VER_{suffix}", ""),
+        "EXPECTED_PYTHON_FALLBACK": vers.get(f"{suffix}_TAG_SHORT", ""),
+        "EXPECTED_MARIMO": vers.get("MARIMO_VER", ""),
         "EXPECTED_GIL_DISABLED": "1" if spec.nogil else "0",
     }
 

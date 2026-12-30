@@ -338,3 +338,41 @@ def test_refresh_packages_not_modified(configs, vers, tmp_path) -> None:
     assert pkg.modified is False
     written = dotenv.dotenv_values(fake_env)
     assert written["GEOS_VER"] == "3.14.1"
+
+
+def test_fetch_tags_uses_github_api_before_atom(configs) -> None:
+    arrow_cfg = configs["ARROW"]
+    api_tags = [
+        "go/v28.0.0",
+        "js/v28.0.0",
+        "r/v28.0.0",
+        "apache-arrow-28.0.0.dev",
+        "apache-arrow-27.0.0",
+    ]
+    with patch("update.Package._fetch_tag_names_api", return_value=api_tags):
+        latest, nxt = update.Package._fetch_tags(
+            owner="apache",
+            repo="arrow",
+            prefix=arrow_cfg["prefix"],
+            build_pattern=arrow_cfg["build_pattern"],
+            prerelease_pattern=arrow_cfg["prerelease_pattern"],
+            out_path=None,
+        )
+    assert str(latest) == "apache-arrow-27.0.0"
+    assert str(nxt) == "apache-arrow-28.0.0.dev"
+
+
+def test_python_already_main_is_not_spuriously_modified(configs, vers) -> None:
+    vers_main = dict(vers)
+    vers_main["PYTHON_VER_NEXT"] = "main"
+    pkg = update.Package(config=configs["PYTHON"], vers=vers_main)
+    assert pkg.next_version is not None
+    assert pkg.next_version.is_empty is True
+
+    with patch(
+        "update.Package._fetch_tags",
+        return_value=(pkg.latest_version, None),
+    ):
+        pkg.refresh()
+
+    assert pkg.modified is False
