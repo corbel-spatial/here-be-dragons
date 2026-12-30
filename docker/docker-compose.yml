@@ -31,6 +31,38 @@ services:
     env_file:
       - "../versions.env"
 
+  deps-latest:
+    image: ${NAMESPACE:-localhost/}here-be-dragons:deps-latest${ARCH_SUFFIX:-}
+    build:
+      args:
+        UBUNTU_TAG: ${UBUNTU_TAG:-rolling}
+        BASE_IMAGE_TAG: base${ARCH_SUFFIX:-}
+        NAMESPACE: ${NAMESPACE:-localhost/}
+        ARROW_VER: ${ARROW_VER_LATEST}
+        GDAL_VER: ${GDAL_VER_LATEST}
+        PARALLEL: ${PARALLEL:-8}
+      dockerfile: deps.Dockerfile
+      tags:
+        - ${NAMESPACE:-localhost/}here-be-dragons:deps-latest${ARCH_SUFFIX:-}
+    env_file:
+      - "../versions.env"
+
+  deps-next:
+    image: ${NAMESPACE:-localhost/}here-be-dragons:deps-next${ARCH_SUFFIX:-}
+    build:
+      args:
+        UBUNTU_TAG: ${UBUNTU_TAG:-rolling}
+        BASE_IMAGE_TAG: base${ARCH_SUFFIX:-}
+        NAMESPACE: ${NAMESPACE:-localhost/}
+        ARROW_VER: ${ARROW_VER_NEXT}
+        GDAL_VER: ${GDAL_VER_NEXT}
+        PARALLEL: ${PARALLEL:-8}
+      dockerfile: deps.Dockerfile
+      tags:
+        - ${NAMESPACE:-localhost/}here-be-dragons:deps-next${ARCH_SUFFIX:-}
+    env_file:
+      - "../versions.env"
+
   latest:
     image: ${NAMESPACE:-localhost/}here-be-dragons:latest${ARCH_SUFFIX:-}
     build:

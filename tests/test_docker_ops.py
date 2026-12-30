@@ -42,6 +42,15 @@ def test_tags_for_all_five_targets() -> None:
     }
     assert docker_ops.tags_for_target("base", versions) == ["base"]
     assert docker_ops.tags_for_target("base", versions, arch="amd64") == ["base-amd64"]
+    assert docker_ops.tags_for_target("deps-latest", versions) == ["deps-latest"]
+    assert docker_ops.tags_for_target("deps-latest", versions, arch="amd64") == [
+        "deps-latest-amd64"
+    ]
+    assert docker_ops.tags_for_target("deps-next", versions, arch="arm64") == [
+        "deps-next-arm64"
+    ]
+    assert "deps-latest" not in docker_ops.PYTHON_VARIANTS
+    assert "deps-next" not in docker_ops.PYTHON_VARIANTS
 
     assert docker_ops.tags_for_target("latest", versions) == [
         "latest",

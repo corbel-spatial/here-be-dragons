@@ -27,7 +27,9 @@ ruff = ">=0.17.1,<0.18"
 act = ">=0.2.99,<0.3"
 
 [tasks]
-build-base = { cmd = "python scripts/docker_ops.py build base", description = "Build the base (GIL) image; other variants depend on this" }
+build-base = { cmd = "python scripts/docker_ops.py build base", description = "Build the internal base image (GEOS + PROJ + grids)" }
+build-deps-latest = { cmd = "python scripts/docker_ops.py build deps-latest", depends-on = ["build-base"], description = "Build the internal deps-latest image (GDAL + Arrow C++ for latest)" }
+build-deps-next = { cmd = "python scripts/docker_ops.py build deps-next", depends-on = ["build-base"], description = "Build the internal deps-next image (GDAL + Arrow C++ for next)" }
 build-latest = { cmd = "python scripts/docker_ops.py build latest", depends-on = ["build-base"], description = "Build the latest GIL image (depends on build-base)" }
 build-latest-nogil = { cmd = "python scripts/docker_ops.py build latest-nogil", depends-on = ["build-base"], description = "Build the latest free-threaded (no-GIL) image (depends on build-base)" }
 build-next = { cmd = "python scripts/docker_ops.py build next", depends-on = ["build-base"], description = "Build the next GIL image (depends on build-base)" }

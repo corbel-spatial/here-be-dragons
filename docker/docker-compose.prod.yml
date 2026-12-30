@@ -4,32 +4,46 @@ services:
       cache_from:
         - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-base${ARCH_SUFFIX:-}
       cache_to:
-        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-base${ARCH_SUFFIX:-},mode=max
+        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-base${ARCH_SUFFIX:-},mode=max,compression=zstd,oci-mediatypes=true
+
+  deps-latest:
+    build:
+      cache_from:
+        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-deps-latest${ARCH_SUFFIX:-}
+      cache_to:
+        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-deps-latest${ARCH_SUFFIX:-},mode=max,compression=zstd,oci-mediatypes=true
+
+  deps-next:
+    build:
+      cache_from:
+        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-deps-next${ARCH_SUFFIX:-}
+      cache_to:
+        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-deps-next${ARCH_SUFFIX:-},mode=max,compression=zstd,oci-mediatypes=true
 
   latest:
     build:
       cache_from:
         - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-latest${ARCH_SUFFIX:-}
       cache_to:
-        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-latest${ARCH_SUFFIX:-},mode=max
+        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-latest${ARCH_SUFFIX:-},mode=max,compression=zstd,oci-mediatypes=true
 
   latest-nogil:
     build:
       cache_from:
         - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-latest-nogil${ARCH_SUFFIX:-}
       cache_to:
-        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-latest-nogil${ARCH_SUFFIX:-},mode=max
+        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-latest-nogil${ARCH_SUFFIX:-},mode=max,compression=zstd,oci-mediatypes=true
 
   next:
     build:
       cache_from:
         - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-next${ARCH_SUFFIX:-}
       cache_to:
-        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-next${ARCH_SUFFIX:-},mode=max
+        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-next${ARCH_SUFFIX:-},mode=max,compression=zstd,oci-mediatypes=true
 
   next-nogil:
     build:
       cache_from:
         - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-next-nogil${ARCH_SUFFIX:-}
       cache_to:
-        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-next-nogil${ARCH_SUFFIX:-},mode=max
+        - type=registry,ref=${NAMESPACE}here-be-dragons:buildcache-next-nogil${ARCH_SUFFIX:-},mode=max,compression=zstd,oci-mediatypes=true

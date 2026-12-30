@@ -34,6 +34,8 @@ class TargetSpec:
 
 TARGET_SPECS: dict[str, TargetSpec] = {
     "base": TargetSpec("base", ("base",)),
+    "deps-latest": TargetSpec("deps-latest", ("deps-latest",)),
+    "deps-next": TargetSpec("deps-next", ("deps-next",)),
     "latest": TargetSpec("latest", ("latest", "stable"), track="LATEST", nogil=False),
     "latest-nogil": TargetSpec(
         "latest-nogil",
