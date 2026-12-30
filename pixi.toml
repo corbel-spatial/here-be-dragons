@@ -57,10 +57,12 @@ verify-latest-nogil = { cmd = "pytest -v -o addopts='' -m post_build --image loc
 verify-next = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next --variant next ./tests/test_post_build.py", description = "Post-build verification for the next image (needs a docker daemon)" }
 verify-next-nogil = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next-nogil --variant next-nogil ./tests/test_post_build.py", description = "Post-build verification for the next free-threaded image (needs a docker daemon)" }
 bench-latest = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:latest", description = "Run the benchmark suite inside the latest image" }
-bench-latest-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:latest-nogil --force-nogil", description = "Run the benchmark suite inside the latest free-threaded image (PYTHON_GIL=0)" }
+bench-latest-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:latest-nogil", description = "Run the benchmark suite inside the latest free-threaded image (auto PYTHON_GIL=0)" }
 bench-next = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:next", description = "Run the benchmark suite inside the next image" }
-bench-next-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:next-nogil --force-nogil", description = "Run the benchmark suite inside the next free-threaded image (PYTHON_GIL=0)" }
-bench-compare = { cmd = "python scripts/benchmark_image.py --compare", description = "Compare two saved benchmark JSON reports (pass BASELINE.json CANDIDATE.json)" }
+bench-next-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:next-nogil", description = "Run the benchmark suite inside the next free-threaded image (auto PYTHON_GIL=0)" }
+bench-matrix = { cmd = "python scripts/benchmark_image.py --matrix", description = "Run benchmarks across all 4 local variants and print a comparison matrix" }
+bench-doc = { cmd = "python scripts/benchmark_image.py --matrix --markdown-report BENCHMARKS.md", description = "Run the 4-variant benchmark matrix and write BENCHMARKS.md" }
+bench-compare = { cmd = "python scripts/benchmark_image.py --compare", description = "Compare 2+ saved benchmark JSON reports (first is baseline)" }
 cov = { cmd = "pytest --cov=./scripts --cov-report=term-missing", description = "Run tests with a coverage report on scripts/" }
 lint = { cmd = "ruff check --fix && ruff format", description = "Auto-fix lint issues and reformat" }
 lint-check = { cmd = "ruff check && ruff format --check", description = "Run lint + format checks without fixes" }

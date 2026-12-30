@@ -77,7 +77,7 @@ docker run --name here-be-dragons-next-nogil -p 8080:8080 ghcr.io/corbel-spatial
 ## 🚧 To-do List
 
 - [x] Add variants built with freethreaded Python (`--disable-gil`)
-- [x] Create a benchmark suite and check new releases for performance regressions
+- [x] Create a [benchmark suite](BENCHMARKS.md) and check new releases for performance regressions
 - [ ] Add more packages upon request - please open an issue!
 
 ## 📚 References 

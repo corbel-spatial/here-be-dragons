@@ -1,24 +1,23 @@
 #!/usr/bin/env python3
 """Standalone geospatial, Arrow, and free-threading benchmark suite.
 
-Runs either directly inside a built here-be-dragons container or from the host
-against one or more Docker images, and compares JSON benchmark reports for
-GIL vs no-GIL scaling and release-over-release regression checks.
+Runs directly inside a built here-be-dragons container or from the host against
+one or more Docker images, producing plain-text or GitHub-Flavored Markdown
+reports and regression checks across GIL/no-GIL variants and releases.
 
 Uses only the Python standard library at module level so it can run on the host
 or be unit-tested without extra dependencies.
 
 Usage:
-    # From host against a local image
+    # Single image
     python3 scripts/benchmark_image.py --image localhost/here-be-dragons:latest
 
-    # Save report JSON and compare two reports (e.g. GIL vs no-GIL, or two releases)
-    python3 scripts/benchmark_image.py --image localhost/here-be-dragons:latest --output /tmp/latest.json
-    python3 scripts/benchmark_image.py --image localhost/here-be-dragons:latest-nogil --output /tmp/nogil.json
-    python3 scripts/benchmark_image.py --compare /tmp/latest.json /tmp/nogil.json
+    # Full 4-variant matrix (latest, latest-nogil, next, next-nogil) in Markdown
+    python3 scripts/benchmark_image.py --matrix --markdown
 
-    # Fail with exit code 1 if any benchmark regresses by >25%
-    python3 scripts/benchmark_image.py --compare /tmp/old.json /tmp/new.json --regression-threshold 0.25
+    # Compare arbitrary images or saved JSON reports
+    python3 scripts/benchmark_image.py --images imgA imgB imgC --markdown
+    python3 scripts/benchmark_image.py --compare old.json new.json --regression-threshold 0.25
 
     # Directly inside a container
     docker run --rm -i localhost/here-be-dragons:latest python - --json < scripts/benchmark_image.py
@@ -28,11 +27,13 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import gc
 import importlib
 import json
 import math
 import os
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -41,10 +42,20 @@ import tempfile
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 SCRIPT_PATH = Path(__file__).resolve()
+DEFAULT_MATRIX_VARIANTS: tuple[str, ...] = (
+    "latest",
+    "latest-nogil",
+    "next",
+    "next-nogil",
+)
+_NOGIL_TAG_RE = re.compile(
+    r"(?:^|[-:])nogil(?:$|-)|py\d+\.\d+(?:\.\d+[a-z0-9]*)?t(?:-|$)"
+)
 
 
 @dataclass
@@ -58,9 +69,23 @@ class BenchResult:
     median_ms: float
     min_ms: float
     max_ms: float
+    stdev_ms: float
+    cv_pct: float
     ops_per_sec: float
     speedup: float | None = None
     detail: str = ""
+
+
+def is_nogil_image(image: str) -> bool:
+    """Return True if ``image`` tag looks like a free-threaded (no-GIL) variant."""
+    tag = image.rsplit(":", 1)[-1] if ":" in image.rsplit("/", 1)[-1] else ""
+    return bool(_NOGIL_TAG_RE.search(tag))
+
+
+def short_image_label(image: str) -> str:
+    """Extract a concise display label (usually the image tag) from an image ref."""
+    tail = image.rsplit("/", 1)[-1]
+    return tail.rsplit(":", 1)[-1] if ":" in tail else tail
 
 
 def _measure(
@@ -74,6 +99,7 @@ def _measure(
     for _ in range(warmup):
         work_units = fn()
 
+    gc.collect()
     samples_ms: list[float] = []
     for _ in range(rounds):
         t0 = time.perf_counter()
@@ -95,6 +121,9 @@ def _summarize(
     detail: str = "",
 ) -> BenchResult:
     med = statistics.median(samples_ms)
+    mean = statistics.fmean(samples_ms)
+    stdev = statistics.stdev(samples_ms) if len(samples_ms) > 1 else 0.0
+    cv_pct = (stdev / mean * 100.0) if mean > 0 else 0.0
     ops = (work_units / (med / 1000.0)) if med > 0 else 0.0
     return BenchResult(
         name=name,
@@ -106,6 +135,8 @@ def _summarize(
         median_ms=round(med, 3),
         min_ms=round(min(samples_ms), 3),
         max_ms=round(max(samples_ms), 3),
+        stdev_ms=round(stdev, 3),
+        cv_pct=round(cv_pct, 1),
         ops_per_sec=round(ops, 2),
         speedup=round(speedup, 3) if speedup is not None else None,
         detail=detail,
@@ -175,8 +206,68 @@ def bench_python_cpu(rounds: int, threads: int, scale: float) -> list[BenchResul
     return [res_1t, res_mt]
 
 
+def bench_shapely_objects(rounds: int, threads: int, scale: float) -> list[BenchResult]:
+    """Row-wise Python + Shapely object loop across threads (mixed GIL + GEOS)."""
+    geom = importlib.import_module("shapely.geometry")
+
+    total_feats = max(200, int(4_000 * scale))
+    per_thread = max(50, total_feats // threads)
+    actual_total = per_thread * threads
+    clip = geom.box(-115.0, 30.0, -75.0, 48.0)
+
+    def process_features(count: int, offset: int) -> int:
+        score = 0.0
+        for i in range(count):
+            idx = offset + i
+            x = -124.0 + (idx % 500) * 0.1
+            y = 26.0 + ((idx * 7) % 240) * 0.1
+            poly = geom.Point(x, y).buffer(0.15, quad_segs=4)
+            if poly.intersects(clip):
+                inter = poly.intersection(clip)
+                score += inter.area / (inter.length + 1e-9)
+        if score <= 0.0:
+            raise AssertionError("Unexpected non-positive feature score")
+        return count
+
+    units_1t, samples_1t = _measure(
+        lambda: process_features(actual_total, 0),
+        rounds=rounds,
+    )
+    res_1t = _summarize(
+        name="shapely_objects_1t",
+        category="geos_python",
+        unit="feats",
+        work_units=units_1t,
+        threads=1,
+        samples_ms=samples_1t,
+    )
+
+    def run_mt() -> int:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
+            futs = [
+                pool.submit(process_features, per_thread, tid * per_thread)
+                for tid in range(threads)
+            ]
+            return sum(f.result() for f in futs)
+
+    units_mt, samples_mt = _measure(run_mt, rounds=rounds)
+    med_mt = statistics.median(samples_mt)
+    speedup = (res_1t.median_ms / med_mt) if med_mt > 0 else 0.0
+    res_mt = _summarize(
+        name=f"shapely_objects_{threads}t",
+        category="geos_python",
+        unit="feats",
+        work_units=units_mt,
+        threads=threads,
+        samples_ms=samples_mt,
+        speedup=speedup,
+        detail=f"{speedup:.2f}x vs 1t",
+    )
+    return [res_1t, res_mt]
+
+
 def bench_shapely_geos(rounds: int, threads: int, scale: float) -> list[BenchResult]:
-    """GEOS geometry buffer + intersection + area (1-thread vs N-thread)."""
+    """Vectorized GEOS geometry buffer + intersection + area (1-thread vs N-thread)."""
     shapely = importlib.import_module("shapely")
     np = importlib.import_module("numpy")
 
@@ -224,10 +315,67 @@ def bench_shapely_geos(rounds: int, threads: int, scale: float) -> list[BenchRes
     return [res_1t, res_mt]
 
 
+def bench_geopandas_sjoin(
+    rounds: int, _threads: int, scale: float
+) -> list[BenchResult]:
+    """Spatial index (STRtree) + GeoPandas point-in-polygon spatial join."""
+    gpd = importlib.import_module("geopandas")
+    shapely = importlib.import_module("shapely")
+    np = importlib.import_module("numpy")
+
+    n_pts = max(500, int(40_000 * scale))
+    grid_side = max(10, int(30 * math.sqrt(scale)))
+    rng = np.random.default_rng(42)
+
+    pts_gdf = gpd.GeoDataFrame(
+        {"pt_id": np.arange(n_pts, dtype=np.int64)},
+        geometry=shapely.points(
+            rng.uniform(-124.0, -70.0, n_pts),
+            rng.uniform(25.0, 49.0, n_pts),
+        ),
+        crs="EPSG:4326",
+    )
+
+    gx = np.linspace(-124.0, -70.0, grid_side + 1)
+    gy = np.linspace(25.0, 49.0, grid_side + 1)
+    boxes = [
+        shapely.box(gx[ix], gy[iy], gx[ix + 1], gy[iy + 1])
+        for ix in range(grid_side)
+        for iy in range(grid_side)
+    ]
+    polys_gdf = gpd.GeoDataFrame(
+        {"zone_id": np.arange(len(boxes), dtype=np.int64)},
+        geometry=boxes,
+        crs="EPSG:4326",
+    )
+
+    def run_once() -> int:
+        # Clear cached spatial index so STRtree build + query are both measured
+        pts_gdf.geometry._sindex = None
+        polys_gdf.geometry._sindex = None
+        joined = gpd.sjoin(pts_gdf, polys_gdf, how="inner", predicate="within")
+        if len(joined) == 0:
+            raise AssertionError("Spatial join returned 0 rows")
+        return n_pts
+
+    units, samples = _measure(run_once, rounds=rounds)
+    return [
+        _summarize(
+            name="geopandas_sjoin",
+            category="geos",
+            unit="pts",
+            work_units=units,
+            threads=1,
+            samples_ms=samples,
+            detail=f"{n_pts} pts x {len(boxes)} grid polygons",
+        )
+    ]
+
+
 def bench_pyproj_transform(
     rounds: int, threads: int, scale: float
 ) -> list[BenchResult]:
-    """PROJ batch coordinate reprojection EPSG:4326 -> 3857 -> 32610 (1t vs Nt)."""
+    """PROJ batch reprojection EPSG:4326 -> 3857 -> 32610 (pre-built Transformers)."""
     pyproj = importlib.import_module("pyproj")
     np = importlib.import_module("numpy")
 
@@ -235,18 +383,17 @@ def bench_pyproj_transform(
     lons = np.linspace(-124.0, -120.0, n_pts)
     lats = np.linspace(34.0, 42.0, n_pts)
 
-    def transform_chunk(pair: tuple[Any, Any]) -> int:
-        c_lons, c_lats = pair
-        t1 = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
-        t2 = pyproj.Transformer.from_crs("EPSG:3857", "EPSG:32610", always_xy=True)
-        x1, y1 = t1.transform(c_lons, c_lats)
-        _x2, _y2 = t2.transform(x1, y1)
-        return len(c_lons)
+    # Construct per-thread Transformers outside the timed loop so proj.db
+    # SQLite lookups do not distort raw coordinate transformation throughput.
+    t1_single = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
+    t2_single = pyproj.Transformer.from_crs("EPSG:3857", "EPSG:32610", always_xy=True)
 
-    units_1t, samples_1t = _measure(
-        lambda: transform_chunk((lons, lats)),
-        rounds=rounds,
-    )
+    def run_1t() -> int:
+        x1, y1 = t1_single.transform(lons, lats)
+        _x2, _y2 = t2_single.transform(x1, y1)
+        return len(lons)
+
+    units_1t, samples_1t = _measure(run_1t, rounds=rounds)
     res_1t = _summarize(
         name="pyproj_transform_1t",
         category="proj",
@@ -258,11 +405,25 @@ def bench_pyproj_transform(
 
     lon_chunks = np.array_split(lons, threads)
     lat_chunks = np.array_split(lats, threads)
-    chunk_pairs = list(zip(lon_chunks, lat_chunks, strict=True))
+    worker_items = [
+        (
+            pyproj.Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True),
+            pyproj.Transformer.from_crs("EPSG:3857", "EPSG:32610", always_xy=True),
+            lon_chunks[i],
+            lat_chunks[i],
+        )
+        for i in range(threads)
+    ]
+
+    def transform_item(item: tuple[Any, Any, Any, Any]) -> int:
+        t1, t2, c_lons, c_lats = item
+        x1, y1 = t1.transform(c_lons, c_lats)
+        _x2, _y2 = t2.transform(x1, y1)
+        return len(c_lons)
 
     def run_mt() -> int:
         with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
-            return sum(pool.map(transform_chunk, chunk_pairs))
+            return sum(pool.map(transform_item, worker_items))
 
     units_mt, samples_mt = _measure(run_mt, rounds=rounds)
     med_mt = statistics.median(samples_mt)
@@ -280,8 +441,8 @@ def bench_pyproj_transform(
     return [res_1t, res_mt]
 
 
-def bench_gdal_raster(rounds: int, _threads: int, scale: float) -> list[BenchResult]:
-    """GDAL GeoTIFF ZSTD write + Warp reprojection + raster statistics."""
+def bench_gdal_raster(rounds: int, threads: int, scale: float) -> list[BenchResult]:
+    """GDAL GeoTIFF ZSTD write + Warp (1t) and multi-threaded tile warp (Nt)."""
     gdal = importlib.import_module("osgeo.gdal")
     np = importlib.import_module("numpy")
     gdal.UseExceptions()
@@ -292,11 +453,17 @@ def bench_gdal_raster(rounds: int, _threads: int, scale: float) -> list[BenchRes
         np.arange(pixels, dtype=np.float32).reshape((side, side)) / max(1, pixels)
     ) * 1000.0
 
-    def run_once() -> int:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            src_path = str(Path(tmpdir) / "src.tif")
-            dst_path = str(Path(tmpdir) / "warped.tif")
-            drv = gdal.GetDriverByName("GTiff")
+    tile_side = max(64, side // 2)
+    tile_pixels = tile_side * tile_side
+    tile_data = data[:tile_side, :tile_side].copy()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        src_path = str(tmp / "src.tif")
+        dst_path = str(tmp / "warped.tif")
+        drv = gdal.GetDriverByName("GTiff")
+
+        def run_1t() -> int:
             ds = drv.Create(
                 src_path,
                 side,
@@ -307,8 +474,7 @@ def bench_gdal_raster(rounds: int, _threads: int, scale: float) -> list[BenchRes
             )
             ds.SetGeoTransform((-123.0, 0.001, 0.0, 38.0, 0.0, -0.001))
             ds.SetProjection("EPSG:4326")
-            band = ds.GetRasterBand(1)
-            band.WriteArray(data)
+            ds.GetRasterBand(1).WriteArray(data)
             ds.FlushCache()
             ds = None
 
@@ -322,24 +488,74 @@ def bench_gdal_raster(rounds: int, _threads: int, scale: float) -> list[BenchRes
             warped = None
             if stats[1] <= 0:
                 raise AssertionError(f"Unexpected raster stats: {stats}")
-        return pixels
+            return pixels
 
-    units, samples = _measure(run_once, rounds=rounds)
-    return [
-        _summarize(
+        units_1t, samples_1t = _measure(run_1t, rounds=rounds)
+        res_1t = _summarize(
             name="gdal_raster_warp_zstd",
             category="gdal",
             unit="px",
-            work_units=units,
+            work_units=units_1t,
             threads=1,
-            samples_ms=samples,
+            samples_ms=samples_1t,
             detail=f"{side}x{side} Float32 ZSTD->DEFLATE Warp",
         )
-    ]
+
+        # Pre-write per-thread source tiles outside the timed loop
+        tile_srcs: list[tuple[str, str]] = []
+        for tid in range(threads):
+            t_src = str(tmp / f"tile_src_{tid}.tif")
+            t_dst = str(tmp / f"tile_dst_{tid}.tif")
+            ds = drv.Create(
+                t_src,
+                tile_side,
+                tile_side,
+                1,
+                gdal.GDT_Float32,
+                options=["TILED=YES", "COMPRESS=ZSTD"],
+            )
+            ds.SetGeoTransform((-123.0 + tid * 0.5, 0.001, 0.0, 38.0, 0.0, -0.001))
+            ds.SetProjection("EPSG:4326")
+            ds.GetRasterBand(1).WriteArray(tile_data)
+            ds.FlushCache()
+            ds = None
+            tile_srcs.append((t_src, t_dst))
+
+        def warp_tile(pair: tuple[str, str]) -> int:
+            t_src, t_dst = pair
+            warped = gdal.Warp(
+                t_dst,
+                t_src,
+                dstSRS="EPSG:3857",
+                creationOptions=["TILED=YES", "COMPRESS=DEFLATE"],
+                multithread=False,
+            )
+            stats = warped.GetRasterBand(1).ComputeStatistics(False)
+            warped = None
+            if stats[1] <= 0:
+                raise AssertionError(f"Unexpected tile stats: {stats}")
+            return tile_pixels
+
+        def run_tiles_mt() -> int:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
+                return sum(pool.map(warp_tile, tile_srcs))
+
+        units_mt, samples_mt = _measure(run_tiles_mt, rounds=rounds)
+        res_mt = _summarize(
+            name=f"gdal_tiles_warp_{threads}t",
+            category="gdal",
+            unit="px",
+            work_units=units_mt,
+            threads=threads,
+            samples_ms=samples_mt,
+            detail=f"{threads}x({tile_side}x{tile_side}) concurrent Warp",
+        )
+
+    return [res_1t, res_mt]
 
 
 def bench_geopandas_io(rounds: int, _threads: int, scale: float) -> list[BenchResult]:
-    """GeoPandas GeoPackage (pyogrio/GDAL) and GeoParquet (PyArrow) I/O."""
+    """GeoPandas GeoPackage (pyogrio) and GeoParquet (PyArrow) split write/read."""
     gpd = importlib.import_module("geopandas")
     shapely = importlib.import_module("shapely")
     np = importlib.import_module("numpy")
@@ -357,45 +573,72 @@ def bench_geopandas_io(rounds: int, _threads: int, scale: float) -> list[BenchRe
         crs="EPSG:4326",
     )
 
-    def gpkg_roundtrip() -> int:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "bench.gpkg"
-            gdf.to_file(path, driver="GPKG", engine="pyogrio")
-            out = gpd.read_file(path, engine="pyogrio")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        gpkg_path = tmp / "bench.gpkg"
+        parquet_path = tmp / "bench.parquet"
+
+        def gpkg_write() -> int:
+            gdf.to_file(gpkg_path, driver="GPKG", engine="pyogrio")
+            return n_rows
+
+        def gpkg_read() -> int:
+            out = gpd.read_file(gpkg_path, engine="pyogrio")
             if len(out) != n_rows:
                 raise AssertionError(f"Expected {n_rows} rows, got {len(out)}")
-        return n_rows
+            return n_rows
 
-    def parquet_roundtrip() -> int:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "bench.parquet"
-            gdf.to_parquet(path)
-            out = gpd.read_parquet(path)
+        def parquet_write() -> int:
+            gdf.to_parquet(parquet_path)
+            return n_rows
+
+        def parquet_read() -> int:
+            out = gpd.read_parquet(parquet_path)
             if len(out) != n_rows:
                 raise AssertionError(f"Expected {n_rows} rows, got {len(out)}")
-        return n_rows
+            return n_rows
 
-    gpkg_units, gpkg_samples = _measure(gpkg_roundtrip, rounds=rounds)
-    pq_units, pq_samples = _measure(parquet_roundtrip, rounds=rounds)
+        gw_u, gw_s = _measure(gpkg_write, rounds=rounds)
+        gr_u, gr_s = _measure(gpkg_read, rounds=rounds)
+        pw_u, pw_s = _measure(parquet_write, rounds=rounds)
+        pr_u, pr_s = _measure(parquet_read, rounds=rounds)
 
     return [
         _summarize(
-            name="geopandas_gpkg_io",
+            name="geopandas_gpkg_write",
             category="io",
             unit="rows",
-            work_units=gpkg_units,
+            work_units=gw_u,
             threads=1,
-            samples_ms=gpkg_samples,
-            detail="pyogrio GPKG write+read",
+            samples_ms=gw_s,
+            detail="pyogrio GPKG write",
         ),
         _summarize(
-            name="geopandas_parquet_io",
+            name="geopandas_gpkg_read",
             category="io",
             unit="rows",
-            work_units=pq_units,
+            work_units=gr_u,
             threads=1,
-            samples_ms=pq_samples,
-            detail="pyarrow GeoParquet write+read",
+            samples_ms=gr_s,
+            detail="pyogrio GPKG read",
+        ),
+        _summarize(
+            name="geopandas_parquet_write",
+            category="io",
+            unit="rows",
+            work_units=pw_u,
+            threads=1,
+            samples_ms=pw_s,
+            detail="pyarrow GeoParquet write",
+        ),
+        _summarize(
+            name="geopandas_parquet_read",
+            category="io",
+            unit="rows",
+            work_units=pr_u,
+            threads=1,
+            samples_ms=pr_s,
+            detail="pyarrow GeoParquet read",
         ),
     ]
 
@@ -414,19 +657,21 @@ def bench_geoarrow_wkb(rounds: int, _threads: int, scale: float) -> list[BenchRe
     ]
     vals = pa.array([float(i % 500) for i in range(n_rows)], type=pa.float64())
 
-    def run_once() -> int:
-        wkb = ga.as_wkb(wkts)
-        tbl = pa.table({"val": vals, "geom": wkb})
-        filtered = tbl.filter(pc.greater(tbl["val"], 250.0))
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "geoarrow.parquet"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = Path(tmpdir) / "geoarrow.parquet"
+
+        def run_once() -> int:
+            wkb = ga.as_wkb(wkts)
+            tbl = pa.table({"val": vals, "geom": wkb})
+            filtered = tbl.filter(pc.greater(tbl["val"], 250.0))
             pq.write_table(filtered, path)
             back = pq.read_table(path)
             if back.num_rows != filtered.num_rows:
                 raise AssertionError("Row mismatch after Parquet roundtrip")
-        return n_rows
+            return n_rows
 
-    units, samples = _measure(run_once, rounds=rounds)
+        units, samples = _measure(run_once, rounds=rounds)
+
     return [
         _summarize(
             name="geoarrow_wkb_parquet",
@@ -442,7 +687,9 @@ def bench_geoarrow_wkb(rounds: int, _threads: int, scale: float) -> list[BenchRe
 
 BENCHMARKS: dict[str, Callable[[int, int, float], list[BenchResult]]] = {
     "python_cpu": bench_python_cpu,
+    "shapely_objects": bench_shapely_objects,
     "shapely_geos": bench_shapely_geos,
+    "geopandas_sjoin": bench_geopandas_sjoin,
     "pyproj_transform": bench_pyproj_transform,
     "gdal_raster": bench_gdal_raster,
     "geopandas_io": bench_geopandas_io,
@@ -481,7 +728,7 @@ def _collect_metadata(rounds: int, threads: int, scale: float) -> dict[str, Any]
 
 def run_benchmarks(
     *,
-    rounds: int = 3,
+    rounds: int = 5,
     threads: int | None = None,
     scale: float = 1.0,
     selected: Sequence[str] | None = None,
@@ -504,7 +751,7 @@ def run_benchmarks(
     }
 
 
-def format_report_table(report: dict[str, Any]) -> str:
+def format_report_table(report: dict[str, Any], *, markdown: bool = False) -> str:
     meta = report["metadata"]
     header = (
         f"Python {meta['python_version']} "
@@ -513,18 +760,42 @@ def format_report_table(report: dict[str, Any]) -> str:
         f"cpus={meta['cpu_count']}, threads={meta['threads']}, "
         f"rounds={meta['rounds']}, scale={meta['scale']})"
     )
+    if markdown:
+        lines = [
+            f"### {meta.get('image', 'Benchmark Report')}",
+            f"_{header}_",
+            "",
+            "| Benchmark | Median (ms) | CV (%) | Min (ms) | Throughput | Speedup |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for item in report["benchmarks"]:
+            throughput = f"{item['ops_per_sec']:,.1f} {item['unit']}/s"
+            speedup = (
+                f"{item['speedup']:.2f}x" if item.get("speedup") is not None else "-"
+            )
+            cv = item.get("cv_pct", 0.0)
+            lines.append(
+                f"| `{item['name']}` | {item['median_ms']:.2f} | {cv:.1f}% | "
+                f"{item['min_ms']:.2f} | {throughput} | {speedup} |"
+            )
+        return "\n".join(lines)
+
     lines = [
         header,
         "",
-        f"{'Benchmark':<26} {'Median (ms)':>12} {'Min (ms)':>10} {'Throughput':>16} {'Speedup':>9}",
-        "-" * 78,
+        (
+            f"{'Benchmark':<26} {'Median (ms)':>12} {'CV%':>6} {'Min (ms)':>10} "
+            f"{'Throughput':>18} {'Speedup':>8}"
+        ),
+        "-" * 86,
     ]
     for item in report["benchmarks"]:
         throughput = f"{item['ops_per_sec']:,.1f} {item['unit']}/s"
         speedup = f"{item['speedup']:.2f}x" if item.get("speedup") is not None else "-"
+        cv = item.get("cv_pct", 0.0)
         lines.append(
-            f"{item['name']:<26} {item['median_ms']:>12.2f} {item['min_ms']:>10.2f} "
-            f"{throughput:>16} {speedup:>9}"
+            f"{item['name']:<26} {item['median_ms']:>12.2f} {cv:>5.1f}% "
+            f"{item['min_ms']:>10.2f} {throughput:>18} {speedup:>8}"
         )
     return "\n".join(lines)
 
@@ -534,21 +805,15 @@ def compare_reports(
     candidate: dict[str, Any],
     *,
     regression_threshold: float | None = None,
+    markdown: bool = False,
 ) -> tuple[str, list[str]]:
-    """Compare two JSON benchmark reports and flag regressions above threshold.
-
-    A positive delta means ``candidate`` took longer (slower) than ``baseline``;
-    a negative delta means ``candidate`` was faster.
-    """
+    """Compare two JSON benchmark reports and flag regressions above threshold."""
     base_map = {b["name"]: b for b in baseline["benchmarks"]}
     cand_map = {b["name"]: b for b in candidate["benchmarks"]}
     shared = [name for name in base_map if name in cand_map]
 
-    lines = [
-        f"{'Benchmark':<26} {'Base (ms)':>11} {'Cand (ms)':>11} {'Delta':>10} {'Factor':>9}  Status",
-        "-" * 82,
-    ]
     regressions: list[str] = []
+    rows: list[tuple[str, float, float, float, float, str]] = []
     for name in shared:
         b_ms = float(base_map[name]["median_ms"])
         c_ms = float(cand_map[name]["median_ms"])
@@ -568,18 +833,462 @@ def compare_reports(
         elif delta_pct < -0.10:
             status = "faster"
 
+        rows.append((name, b_ms, c_ms, delta_pct, factor, status))
+
+    if markdown:
+        base_lbl = short_image_label(baseline.get("metadata", {}).get("image", "base"))
+        cand_lbl = short_image_label(candidate.get("metadata", {}).get("image", "cand"))
+        lines = [
+            f"| Benchmark | `{base_lbl}` (ms) | `{cand_lbl}` (ms) | Delta | Factor | Status |",
+            "| :--- | ---: | ---: | ---: | ---: | :---: |",
+        ]
+        for name, b_ms, c_ms, delta_pct, factor, status in rows:
+            lines.append(
+                f"| `{name}` | {b_ms:.2f} | {c_ms:.2f} | {delta_pct * 100:+.1f}% | "
+                f"{factor:.2f}x | {status} |"
+            )
+        return "\n".join(lines), regressions
+
+    lines = [
+        (
+            f"{'Benchmark':<26} {'Base (ms)':>11} {'Cand (ms)':>11} {'Delta':>10} "
+            f"{'Factor':>9}  Status"
+        ),
+        "-" * 82,
+    ]
+    for name, b_ms, c_ms, delta_pct, factor, status in rows:
         lines.append(
             f"{name:<26} {b_ms:>11.2f} {c_ms:>11.2f} {delta_pct * 100:>+9.1f}% "
             f"{factor:>8.2f}x  {status}"
         )
-
     return "\n".join(lines), regressions
+
+
+def compare_matrix(
+    reports: Sequence[tuple[str, dict[str, Any]]],
+    *,
+    regression_threshold: float | None = None,
+    markdown: bool = False,
+) -> tuple[str, list[str]]:
+    """Format a side-by-side comparison table across 2+ variants (first = baseline)."""
+    if len(reports) < 2:
+        raise ValueError("compare_matrix requires at least 2 reports")
+
+    base_label, base_report = reports[0]
+    maps = [
+        (label, {b["name"]: b for b in rep["benchmarks"]}) for label, rep in reports
+    ]
+    bench_names = [b["name"] for b in base_report["benchmarks"]]
+
+    regressions: list[str] = []
+    if markdown:
+        header_cols = [f"`{base_label}` (ms)"] + [
+            f"`{label}` (ms / vs `{base_label}`)" for label, _ in reports[1:]
+        ]
+        lines = [
+            "| Benchmark | " + " | ".join(header_cols) + " |",
+            "| :--- | " + " | ".join(["---:"] * len(header_cols)) + " |",
+        ]
+        for name in bench_names:
+            b_item = maps[0][1].get(name)
+            if b_item is None:
+                continue
+            b_ms = float(b_item["median_ms"])
+            b_cv = float(b_item.get("cv_pct", 0.0))
+            cells = [f"{b_ms:.2f} *(±{b_cv:.0f}%)*"]
+            for label, rmap in maps[1:]:
+                c_item = rmap.get(name)
+                if c_item is None:
+                    cells.append("-")
+                    continue
+                c_ms = float(c_item["median_ms"])
+                delta_pct = ((c_ms - b_ms) / b_ms) if b_ms > 0 else 0.0
+                factor = (b_ms / c_ms) if (b_ms > 0 and c_ms > 0) else 1.0
+                marker = ""
+                if (
+                    regression_threshold is not None
+                    and delta_pct > regression_threshold
+                ):
+                    marker = " **REGR**"
+                    regressions.append(
+                        f"{label}/{name}: {b_ms:.2f}ms -> {c_ms:.2f}ms (+{delta_pct * 100:.1f}%)"
+                    )
+                elif factor >= 1.15:
+                    marker = f" (**{factor:.2f}x**)"
+                else:
+                    marker = f" ({delta_pct * 100:+.1f}%)"
+                cells.append(f"{c_ms:.2f}{marker}")
+            lines.append(f"| `{name}` | " + " | ".join(cells) + " |")
+        return "\n".join(lines), regressions
+
+    col_w = 21
+    hdr = f"{'Benchmark':<26} {base_label + ' (ms)':>14}" + "".join(
+        f" {label:>21}" for label, _ in reports[1:]
+    )
+    lines = [hdr, "-" * len(hdr)]
+    for name in bench_names:
+        b_item = maps[0][1].get(name)
+        if b_item is None:
+            continue
+        b_ms = float(b_item["median_ms"])
+        row = f"{name:<26} {b_ms:>14.2f}"
+        for label, rmap in maps[1:]:
+            c_item = rmap.get(name)
+            if c_item is None:
+                row += f" {'-':>{col_w}}"
+                continue
+            c_ms = float(c_item["median_ms"])
+            delta_pct = ((c_ms - b_ms) / b_ms) if b_ms > 0 else 0.0
+            factor = (b_ms / c_ms) if (b_ms > 0 and c_ms > 0) else 1.0
+            if regression_threshold is not None and delta_pct > regression_threshold:
+                regressions.append(
+                    f"{label}/{name}: {b_ms:.2f}ms -> {c_ms:.2f}ms (+{delta_pct * 100:.1f}%)"
+                )
+                cell = f"{c_ms:.2f} ({delta_pct * 100:+.0f}%!)"
+            elif factor >= 1.15:
+                cell = f"{c_ms:.2f} ({factor:.2f}x)"
+            else:
+                cell = f"{c_ms:.2f} ({delta_pct * 100:+.1f}%)"
+            row += f" {cell:>{col_w}}"
+        lines.append(row)
+    return "\n".join(lines), regressions
+
+
+_CATEGORY_LABELS: dict[str, str] = {
+    "python_cpu": "Python CPU",
+    "geos_python": "Shapely (Python + GEOS)",
+    "geos": "GEOS / GeoPandas",
+    "proj": "PROJ",
+    "gdal": "GDAL Raster",
+    "io": "GeoPandas I/O",
+    "arrow": "GeoArrow / PyArrow",
+}
+
+
+def _format_throughput(ops: float, unit: str) -> str:
+    if ops >= 1_000_000:
+        return f"{ops / 1_000_000:.2f}M {unit}/s"
+    if ops >= 1_000:
+        return f"{ops / 1_000:.1f}k {unit}/s"
+    return f"{ops:.1f} {unit}/s"
+
+
+def _geomean_speedup(
+    base_map: dict[str, dict[str, Any]],
+    cand_map: dict[str, dict[str, Any]],
+    names: Sequence[str],
+) -> float | None:
+    """Return geometric mean of (base_ms / cand_ms) across ``names`` (>1 = faster)."""
+    ratios: list[float] = []
+    for name in names:
+        b = base_map.get(name)
+        c = cand_map.get(name)
+        if b is None or c is None:
+            continue
+        b_ms = float(b["median_ms"])
+        c_ms = float(c["median_ms"])
+        if b_ms > 0 and c_ms > 0:
+            ratios.append(b_ms / c_ms)
+    if not ratios:
+        return None
+    return math.exp(sum(math.log(r) for r in ratios) / len(ratios))
+
+
+def _format_rel_cell(factor: float | None, *, is_baseline: bool = False) -> str:
+    if is_baseline:
+        return "**1.00x** *(baseline)*"
+    if factor is None:
+        return "-"
+    pct = (factor - 1.0) * 100.0
+    if factor >= 1.05:
+        return f"**{factor:.2f}x** ({pct:+.1f}%)"
+    return f"{factor:.2f}x ({pct:+.1f}%)"
+
+
+def format_benchmarks_doc(
+    reports: Sequence[tuple[str, dict[str, Any]]],
+    *,
+    regression_threshold: float | None = None,
+) -> str:
+    """Render a full, standalone Markdown document (e.g. ``BENCHMARKS.md``)."""
+    if len(reports) < 2:
+        raise ValueError("format_benchmarks_doc requires at least 2 reports")
+
+    first_meta = reports[0][1].get("metadata", {})
+    now_utc = datetime.now(tz=UTC).strftime("%Y-%m-%d")
+    machine = first_meta.get("machine", "unknown")
+    cpus = first_meta.get("cpu_count", "?")
+    threads = first_meta.get("threads", "?")
+    rounds = first_meta.get("rounds", "?")
+    scale = first_meta.get("scale", 1.0)
+
+    base_label = reports[0][0]
+    maps = [
+        (label, {b["name"]: b for b in rep["benchmarks"]}) for label, rep in reports
+    ]
+    base_map = maps[0][1]
+    bench_items = reports[0][1]["benchmarks"]
+    all_names = [b["name"] for b in bench_items]
+    st_names = [b["name"] for b in bench_items if int(b.get("threads", 1)) == 1]
+    mt_names = [b["name"] for b in bench_items if int(b.get("threads", 1)) > 1]
+    gil_mt_names = [
+        b["name"]
+        for b in bench_items
+        if int(b.get("threads", 1)) > 1
+        and b.get("category") in {"python_cpu", "geos_python"}
+    ]
+
+    overall_scores: list[tuple[str, float]] = []
+    for label, rmap in maps:
+        gm = _geomean_speedup(base_map, rmap, all_names)
+        if gm is not None:
+            overall_scores.append((label, gm))
+    best_overall = max(overall_scores, key=lambda x: x[1]) if overall_scores else None
+
+    mt_scores: list[tuple[str, float]] = []
+    for label, rmap in maps:
+        gm = _geomean_speedup(base_map, rmap, mt_names)
+        if gm is not None:
+            mt_scores.append((label, gm))
+    best_mt = max(mt_scores, key=lambda x: x[1]) if mt_scores else None
+
+    lines: list[str] = [
+        "# 📊 Here Be Dragons — Benchmarks",
+        "",
+        (
+            "Performance comparison across the four user-facing Docker image variants, "
+            "covering CPython free-threading (PEP 703), GEOS, PROJ, GDAL, GeoPandas/pyogrio, "
+            "PyArrow, and GeoArrow."
+        ),
+        "",
+        (
+            f"> **Environment:** `{machine}` · `{cpus}` host CPUs · `{threads}` worker threads · "
+            f"`{rounds}` timed rounds (+ 1 warmup) · scale `{scale}` · generated `{now_utc}` (UTC)"
+        ),
+        "",
+        f"## 🏆 Overall Relative Speed (vs `{base_label}`)",
+        "",
+        (
+            "**Higher is better** (geometric mean of `baseline_ms / variant_ms` across benchmarks; "
+            f"`1.00x` = same speed as `{base_label}`, `>1.00x` = faster)."
+        ),
+        "",
+        "| Workload Group | " + " | ".join(f"`{lbl}`" for lbl, _ in reports) + " |",
+        "| :--- | " + " | ".join(["---:"] * len(reports)) + " |",
+    ]
+
+    summary_groups: list[tuple[str, list[str]]] = [
+        (f"**Overall (all {len(all_names)} benchmarks)**", all_names),
+        (f"Single-threaded & I/O ({len(st_names)} benchmarks)", st_names),
+        (f"Multi-threaded `{threads}t` ({len(mt_names)} benchmarks)", mt_names),
+    ]
+    if gil_mt_names:
+        summary_groups.append(
+            (
+                f"GIL-sensitive Python/Shapely `{threads}t` ({len(gil_mt_names)} benchmarks)",
+                gil_mt_names,
+            )
+        )
+
+    for group_label, group_names in summary_groups:
+        if not group_names:
+            continue
+        row_cells = [
+            _format_rel_cell(
+                _geomean_speedup(base_map, rmap, group_names),
+                is_baseline=(idx == 0),
+            )
+            for idx, (_lbl, rmap) in enumerate(maps)
+        ]
+        lines.append(f"| {group_label} | " + " | ".join(row_cells) + " |")
+
+    if best_overall is not None or best_mt is not None:
+        lines.append("")
+        if best_overall is not None:
+            pct = (best_overall[1] - 1.0) * 100.0
+            lines.append(
+                f"- **Fastest overall:** `{best_overall[0]}` at **{best_overall[1]:.2f}x** "
+                f"({pct:+.1f}% geometric mean across all {len(all_names)} benchmarks vs `{base_label}`)."
+            )
+        if best_mt is not None:
+            pct = (best_mt[1] - 1.0) * 100.0
+            lines.append(
+                f"- **Fastest multi-threaded (`{threads}t`):** `{best_mt[0]}` at **{best_mt[1]:.2f}x** "
+                f"({pct:+.1f}% geometric mean across {len(mt_names)} parallel workloads vs `{base_label}`)."
+            )
+
+    lines.extend(
+        [
+            "",
+            "## 🧪 Tested Variants",
+            "",
+            "| Variant | Python | GIL Mode | GEOS | PROJ | GDAL | PyArrow | GeoPandas |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+    )
+
+    for label, rep in reports:
+        meta = rep.get("metadata", {})
+        vers = meta.get("versions", {})
+        py_ver = meta.get("python_version", "-")
+        if meta.get("py_gil_disabled_build"):
+            gil_mode = (
+                "no-GIL (`PYTHON_GIL=0`)"
+                if not meta.get("gil_enabled_runtime", True)
+                else "free-threaded (GIL enabled)"
+            )
+        else:
+            gil_mode = "GIL"
+        geos = str(vers.get("shapely", "-")).split("-")[0]
+        proj = str(vers.get("pyproj", "-"))
+        gdal = str(vers.get("osgeo.gdal", "-"))
+        arrow = str(vers.get("pyarrow", "-"))
+        gpd = str(vers.get("geopandas", "-"))
+        lines.append(
+            f"| `{label}` | `{py_ver}` | {gil_mode} | `{geos}` | `{proj}` | "
+            f"`{gdal}` | `{arrow}` | `{gpd}` |"
+        )
+
+    lines.extend(
+        [
+            "",
+            f"## ⚡ Latency Comparison (Baseline: `{base_label}`)",
+            "",
+            (
+                "Lower is better. Values show **median latency (ms)**; parenthetical values show "
+                f"**coefficient of variation (±CV%)** on `{base_label}` and **speedup / delta vs `{base_label}`** "
+                "on all other variants (speedups ≥ 1.15× are highlighted in bold)."
+            ),
+            "",
+        ]
+    )
+
+    header_cols = [f"`{base_label}` (ms)"] + [
+        f"`{label}` (ms / vs `{base_label}`)" for label, _ in reports[1:]
+    ]
+    lines.append("| Category | Benchmark | " + " | ".join(header_cols) + " |")
+    lines.append("| :--- | :--- | " + " | ".join(["---:"] * len(header_cols)) + " |")
+
+    for b_item in bench_items:
+        name = b_item["name"]
+        cat = _CATEGORY_LABELS.get(
+            b_item.get("category", ""), b_item.get("category", "-")
+        )
+        b_ms = float(b_item["median_ms"])
+        b_cv = float(b_item.get("cv_pct", 0.0))
+        cells = [f"{b_ms:.2f} *(±{b_cv:.0f}%)*"]
+        for _label, rmap in maps[1:]:
+            c_item = rmap.get(name)
+            if c_item is None:
+                cells.append("-")
+                continue
+            c_ms = float(c_item["median_ms"])
+            delta_pct = ((c_ms - b_ms) / b_ms) if b_ms > 0 else 0.0
+            factor = (b_ms / c_ms) if (b_ms > 0 and c_ms > 0) else 1.0
+            if regression_threshold is not None and delta_pct > regression_threshold:
+                suffix = f" (**+{delta_pct * 100:.1f}% REGR**)"
+            elif factor >= 1.15:
+                suffix = f" (**{factor:.2f}x**)"
+            else:
+                suffix = f" ({delta_pct * 100:+.1f}%)"
+            cells.append(f"{c_ms:.2f}{suffix}")
+        lines.append(f"| {cat} | `{name}` | " + " | ".join(cells) + " |")
+
+    # Multi-thread scaling table (1t -> Nt within each variant)
+    mt_items = [b for b in bench_items if b.get("speedup") is not None]
+    if mt_items:
+        lines.extend(
+            [
+                "",
+                f"## 🧵 Multi-Thread Scaling (`1t` → `{threads}t` Within Each Variant)",
+                "",
+                (
+                    "Higher is better. Measures how well each workload scales across "
+                    f"`{threads}` threads inside the same image (`median_1t / median_{threads}t`)."
+                ),
+                "",
+                "| Workload | " + " | ".join(f"`{lbl}`" for lbl, _ in reports) + " |",
+                "| :--- | " + " | ".join(["---:"] * len(reports)) + " |",
+            ]
+        )
+        for item in mt_items:
+            name = item["name"]
+            workload = name.rsplit("_", 1)[0]
+            cells = []
+            for _lbl, rmap in maps:
+                entry = rmap.get(name)
+                sp = entry.get("speedup") if entry else None
+                if sp is None:
+                    cells.append("-")
+                elif sp >= 2.0:
+                    cells.append(f"**{sp:.2f}x**")
+                else:
+                    cells.append(f"{sp:.2f}x")
+            lines.append(f"| `{workload}` | " + " | ".join(cells) + " |")
+
+    # Throughput summary table
+    lines.extend(
+        [
+            "",
+            "## 🚀 Throughput Summary",
+            "",
+            "| Benchmark | " + " | ".join(f"`{lbl}`" for lbl, _ in reports) + " |",
+            "| :--- | " + " | ".join(["---:"] * len(reports)) + " |",
+        ]
+    )
+    for b_item in bench_items:
+        name = b_item["name"]
+        cells = []
+        for _lbl, rmap in maps:
+            entry = rmap.get(name)
+            if entry is None:
+                cells.append("-")
+            else:
+                cells.append(
+                    _format_throughput(float(entry["ops_per_sec"]), str(entry["unit"]))
+                )
+        lines.append(f"| `{name}` | " + " | ".join(cells) + " |")
+
+    lines.extend(
+        [
+            "",
+            "## 🔬 Methodology & Reproduction",
+            "",
+            (
+                "- Each benchmark runs **1 unmeasured warmup** followed by `gc.collect()` and "
+                f"**{rounds} timed rounds**, reporting the median latency and coefficient of variation (`CV%`)."
+            ),
+            (
+                "- Free-threaded (`*-nogil`) variants are run with `PYTHON_GIL=0` so C/SWIG extensions "
+                "cannot silently re-enable the GIL."
+            ),
+            (
+                "- `pyproj_transform` pre-constructs per-thread `Transformer` instances outside the timed loop "
+                "to isolate coordinate transformation throughput from SQLite `proj.db` lookups."
+            ),
+            "- `geopandas_*` separates write and read phases with temp-directory setup outside the timed region.",
+            "",
+            "Reproduce locally with Pixi:",
+            "",
+            "```shell",
+            "pixi run bench-doc",
+            "```",
+            "",
+            "Or compare two saved JSON reports with a regression gate:",
+            "",
+            "```shell",
+            "python3 scripts/benchmark_image.py --compare old.json new.json --regression-threshold 0.25",
+            "```",
+            "",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def docker_benchmark_command(
     image: str,
     *,
-    rounds: int = 3,
+    rounds: int = 5,
     threads: int | None = None,
     scale: float = 1.0,
     only: Sequence[str] | None = None,
@@ -589,7 +1298,16 @@ def docker_benchmark_command(
     if force_nogil:
         cmd.extend(["-e", "PYTHON_GIL=0"])
     cmd.extend(
-        [image, "python", "-", "--json", "--rounds", str(rounds), "--scale", str(scale)]
+        [
+            image,
+            "python",
+            "-",
+            "--json",
+            "--rounds",
+            str(rounds),
+            "--scale",
+            str(scale),
+        ]
     )
     if threads is not None:
         cmd.extend(["--threads", str(threads)])
@@ -601,7 +1319,7 @@ def docker_benchmark_command(
 def run_in_docker(
     image: str,
     *,
-    rounds: int = 3,
+    rounds: int = 5,
     threads: int | None = None,
     scale: float = 1.0,
     only: Sequence[str] | None = None,
@@ -620,6 +1338,7 @@ def run_in_docker(
         input=SCRIPT_PATH.read_text(encoding="utf-8"),
         capture_output=True,
         text=True,
+        timeout=180,
         check=False,
     )
     if proc.returncode != 0 or not proc.stdout.strip():
@@ -646,10 +1365,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also run inside a second Docker image and compare against --image.",
     )
     parser.add_argument(
+        "--images",
+        nargs="+",
+        metavar="IMAGE",
+        help="Run across 2+ Docker images sequentially and print a matrix comparison.",
+    )
+    parser.add_argument(
+        "--matrix",
+        action="store_true",
+        help="Run all 4 user-facing variants (latest, latest-nogil, next, next-nogil).",
+    )
+    parser.add_argument(
+        "--namespace",
+        default="localhost/",
+        help="Image namespace prefix for --matrix (default: localhost/).",
+    )
+    parser.add_argument(
         "--compare",
-        nargs=2,
-        metavar=("BASELINE_JSON", "CANDIDATE_JSON"),
-        help="Compare two saved benchmark JSON reports.",
+        nargs="+",
+        metavar="REPORT_JSON",
+        help="Compare 2 or more saved benchmark JSON reports (first is baseline).",
     )
     parser.add_argument(
         "--regression-threshold",
@@ -660,10 +1395,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force-nogil",
         action="store_true",
-        help="Pass PYTHON_GIL=0 when running --image or --compare-image.",
+        help="Pass PYTHON_GIL=0 explicitly (also auto-enabled for *-nogil tags).",
     )
     parser.add_argument(
-        "--rounds", type=int, default=3, help="Timed rounds per benchmark."
+        "--no-auto-nogil",
+        action="store_true",
+        help="Disable automatic PYTHON_GIL=0 detection for *-nogil image tags.",
+    )
+    parser.add_argument(
+        "--rounds", type=int, default=5, help="Timed rounds per benchmark (default: 5)."
     )
     parser.add_argument(
         "--threads",
@@ -687,11 +1427,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write JSON report to this path.",
     )
     parser.add_argument(
+        "--markdown",
+        action="store_true",
+        help="Format output tables as GitHub-Flavored Markdown.",
+    )
+    parser.add_argument(
+        "--summary-file",
+        type=Path,
+        help="Append formatted Markdown output to this file (e.g. $GITHUB_STEP_SUMMARY).",
+    )
+    parser.add_argument(
+        "--markdown-report",
+        type=Path,
+        help="Write a full formatted Markdown benchmark document (e.g. BENCHMARKS.md).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Print raw JSON report to stdout.",
     )
     return parser
+
+
+def _should_force_nogil(image: str, args: argparse.Namespace) -> bool:
+    if args.force_nogil and not args.compare_image:
+        return True
+    return not args.no_auto_nogil and is_nogil_image(image)
+
+
+def _write_summary(path: Path | None, content: str) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(content + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -701,15 +1470,97 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.compare:
-        base_path, cand_path = Path(args.compare[0]), Path(args.compare[1])
-        baseline = json.loads(base_path.read_text(encoding="utf-8"))
-        candidate = json.loads(cand_path.read_text(encoding="utf-8"))
-        table, regressions = compare_reports(
-            baseline,
-            candidate,
-            regression_threshold=args.regression_threshold,
-        )
+        if len(args.compare) < 2:
+            print("ERROR: --compare requires at least 2 JSON files", file=sys.stderr)
+            return 2
+        loaded: list[tuple[str, dict[str, Any]]] = []
+        for raw_path in args.compare:
+            p = Path(raw_path)
+            rep = json.loads(p.read_text(encoding="utf-8"))
+            label = short_image_label(rep.get("metadata", {}).get("image", p.stem))
+            loaded.append((label, rep))
+        if len(loaded) == 2:
+            table, regressions = compare_reports(
+                loaded[0][1],
+                loaded[1][1],
+                regression_threshold=args.regression_threshold,
+                markdown=args.markdown,
+            )
+        else:
+            table, regressions = compare_matrix(
+                loaded,
+                regression_threshold=args.regression_threshold,
+                markdown=args.markdown,
+            )
         print(table)
+        _write_summary(args.summary_file, table)
+        if args.markdown_report is not None:
+            args.markdown_report.parent.mkdir(parents=True, exist_ok=True)
+            args.markdown_report.write_text(
+                format_benchmarks_doc(
+                    loaded, regression_threshold=args.regression_threshold
+                ),
+                encoding="utf-8",
+            )
+        if regressions:
+            print("\nRegressions detected:", file=sys.stderr)
+            for item in regressions:
+                print(f"  - {item}", file=sys.stderr)
+            return 1
+        return 0
+
+    matrix_images: list[str] = []
+    if args.matrix:
+        ns = args.namespace
+        matrix_images = [f"{ns}here-be-dragons:{v}" for v in DEFAULT_MATRIX_VARIANTS]
+    elif args.images:
+        matrix_images = list(args.images)
+
+    if matrix_images:
+        collected: list[tuple[str, dict[str, Any]]] = []
+        for image in matrix_images:
+            nogil = (
+                not args.no_auto_nogil and is_nogil_image(image)
+            ) or args.force_nogil
+            print(
+                f"Running benchmark on {image} (PYTHON_GIL={'0' if nogil else 'default'})...",
+                file=sys.stderr,
+            )
+            rep = run_in_docker(
+                image,
+                rounds=args.rounds,
+                threads=args.threads,
+                scale=args.scale,
+                only=selected,
+                force_nogil=nogil,
+            )
+            collected.append((short_image_label(image), rep))
+
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(
+                json.dumps(dict(collected), indent=2) + "\n", encoding="utf-8"
+            )
+
+        if len(collected) == 1:
+            rendered = format_report_table(collected[0][1], markdown=args.markdown)
+            print(json.dumps(collected[0][1], indent=2) if args.json else rendered)
+            _write_summary(args.summary_file, rendered)
+            return 0
+
+        table, regressions = compare_matrix(
+            collected,
+            regression_threshold=args.regression_threshold,
+            markdown=args.markdown,
+        )
+        print(json.dumps(dict(collected), indent=2) if args.json else table)
+        doc_summary = format_benchmarks_doc(
+            collected, regression_threshold=args.regression_threshold
+        )
+        _write_summary(args.summary_file, doc_summary)
+        if args.markdown_report is not None:
+            args.markdown_report.parent.mkdir(parents=True, exist_ok=True)
+            args.markdown_report.write_text(doc_summary, encoding="utf-8")
         if regressions:
             print("\nRegressions detected:", file=sys.stderr)
             for item in regressions:
@@ -724,7 +1575,7 @@ def main(argv: list[str] | None = None) -> int:
             threads=args.threads,
             scale=args.scale,
             only=selected,
-            force_nogil=args.force_nogil and not args.compare_image,
+            force_nogil=_should_force_nogil(args.image, args),
         )
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -733,25 +1584,30 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         if args.compare_image:
+            cand_nogil = args.force_nogil or (
+                not args.no_auto_nogil and is_nogil_image(args.compare_image)
+            )
             cand = run_in_docker(
                 args.compare_image,
                 rounds=args.rounds,
                 threads=args.threads,
                 scale=args.scale,
                 only=selected,
-                force_nogil=args.force_nogil,
+                force_nogil=cand_nogil,
             )
             table, regressions = compare_reports(
                 report,
                 cand,
                 regression_threshold=args.regression_threshold,
+                markdown=args.markdown,
             )
             print(table)
+            _write_summary(args.summary_file, table)
             return 1 if regressions else 0
 
-        print(
-            json.dumps(report, indent=2) if args.json else format_report_table(report)
-        )
+        rendered = format_report_table(report, markdown=args.markdown)
+        print(json.dumps(report, indent=2) if args.json else rendered)
+        _write_summary(args.summary_file, rendered)
         return 0
 
     report = run_benchmarks(
@@ -763,7 +1619,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(report, indent=2) if args.json else format_report_table(report))
+    rendered = format_report_table(report, markdown=args.markdown)
+    print(json.dumps(report, indent=2) if args.json else rendered)
+    _write_summary(args.summary_file, rendered)
     return 0
 
 

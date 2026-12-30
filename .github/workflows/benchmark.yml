@@ -1,0 +1,70 @@
+name: Benchmark Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Runner architecture"
+        required: false
+        default: "amd64"
+        type: choice
+        options:
+          - amd64
+          - arm64
+      rounds:
+        description: "Timed rounds per benchmark"
+        required: false
+        default: "5"
+        type: string
+      scale:
+        description: "Workload scale multiplier"
+        required: false
+        default: "1.0"
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  benchmark:
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-latest-arm64' || 'ubuntu-latest' }}
+    steps:
+      # https://github.com/actions/checkout
+      - uses: actions/checkout@v7
+
+      # https://github.com/docker/login-action
+      - uses: docker/login-action@v4
+        if: ${{ !env.ACT }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull published variants
+        run: |
+          for v in latest latest-nogil next next-nogil; do
+            docker pull "ghcr.io/corbel-spatial/here-be-dragons:${v}"
+          done
+
+      - name: Run 4-variant benchmark matrix
+        run: |
+          {
+            echo "## Benchmark Matrix (${{ inputs.arch }}, rounds=${{ inputs.rounds }}, scale=${{ inputs.scale }})"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/benchmark_image.py \
+            --matrix \
+            --namespace ghcr.io/corbel-spatial/ \
+            --rounds "${{ inputs.rounds }}" \
+            --scale "${{ inputs.scale }}" \
+            --markdown \
+            --output benchmark-matrix-${{ inputs.arch }}.json \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark JSON report
+        # https://github.com/actions/upload-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-matrix-${{ inputs.arch }}
+          path: benchmark-matrix-${{ inputs.arch }}.json
