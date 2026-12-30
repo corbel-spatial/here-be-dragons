@@ -7,7 +7,7 @@ Pass `--parallel` to control the number of CPU compilation processes:
 
 ```shell
 pixi run build-latest --parallel 4
-pixi run test-latest
+pixi run verify-latest
 pixi run latest
 ```
 
@@ -15,8 +15,8 @@ Free-threaded (`--disable-gil`) and pre-release (`next`) variants can be built a
 
 ```shell
 pixi run build-latest-nogil --parallel 4
-pixi run test-latest-nogil
+pixi run verify-latest-nogil
 
 pixi run build-next-nogil --parallel 4
-pixi run test-next-nogil
+pixi run verify-next-nogil
 ```

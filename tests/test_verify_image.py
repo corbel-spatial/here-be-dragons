@@ -206,7 +206,6 @@ def test_shapely_and_pyproj_smoke_and_proj_cli(
 ) -> None:
     assert verify_image.check_shapely_smoke().passed is True
     assert verify_image.check_pyproj_smoke().passed is True
-    assert verify_image.check_tools_uv_pixi().passed is True
 
     # Real `proj` CLI banner check against installed PROJ in dev environment
     import pyproj

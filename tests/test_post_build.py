@@ -4,10 +4,10 @@ Runs ``scripts/verify_image.py --json`` once inside the target container and
 reports every individual check as a separate pytest test case.
 
 Usage:
-    pixi run test-latest
-    pixi run test-latest-nogil
-    pixi run test-next
-    pixi run test-next-nogil
+    pixi run verify-latest
+    pixi run verify-latest-nogil
+    pixi run verify-next
+    pixi run verify-next-nogil
     pixi run -e dev pytest -o addopts="" -m post_build \
         --image ghcr.io/corbel-spatial/here-be-dragons:latest-nogil --variant latest-nogil
 """

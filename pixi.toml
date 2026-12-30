@@ -27,35 +27,38 @@ ruff = ">=0.17.1,<0.18"
 act = ">=0.2.99,<0.3"
 
 [tasks]
-build-base = "python scripts/docker_ops.py build base"
-build-latest = { cmd = "python scripts/docker_ops.py build latest", depends-on = ["build-base"] }
-build-latest-nogil = { cmd = "python scripts/docker_ops.py build latest-nogil", depends-on = ["build-base"] }
-build-next = { cmd = "python scripts/docker_ops.py build next", depends-on = ["build-base"] }
-build-next-nogil = { cmd = "python scripts/docker_ops.py build next-nogil", depends-on = ["build-base"] }
-latest = "docker run --rm --name here-be-dragons-latest -p 8080:8080 localhost/here-be-dragons:latest"
-latest-nogil = "docker run --rm --name here-be-dragons-latest-nogil -p 8080:8080 localhost/here-be-dragons:latest-nogil"
-next = "docker run --rm --name here-be-dragons-next -p 8080:8080 localhost/here-be-dragons:next"
-next-nogil = "docker run --rm --name here-be-dragons-next-nogil -p 8080:8080 localhost/here-be-dragons:next-nogil"
-update = "python scripts/update.py"
+build-base = { cmd = "python scripts/docker_ops.py build base", description = "Build the base (GIL) image; other variants depend on this" }
+build-latest = { cmd = "python scripts/docker_ops.py build latest", depends-on = ["build-base"], description = "Build the latest GIL image (depends on build-base)" }
+build-latest-nogil = { cmd = "python scripts/docker_ops.py build latest-nogil", depends-on = ["build-base"], description = "Build the latest free-threaded (no-GIL) image (depends on build-base)" }
+build-next = { cmd = "python scripts/docker_ops.py build next", depends-on = ["build-base"], description = "Build the next GIL image (depends on build-base)" }
+build-next-nogil = { cmd = "python scripts/docker_ops.py build next-nogil", depends-on = ["build-base"], description = "Build the next free-threaded (no-GIL) image (depends on build-base)" }
+latest = { cmd = "docker run --rm --name here-be-dragons-latest -p 8080:8080 localhost/here-be-dragons:latest", description = "Run the latest image on port 8080 (localhost/ namespace, no registry push)" }
+latest-nogil = { cmd = "docker run --rm --name here-be-dragons-latest-nogil -p 8080:8080 localhost/here-be-dragons:latest-nogil", description = "Run the latest free-threaded image on port 8080" }
+next = { cmd = "docker run --rm --name here-be-dragons-next -p 8080:8080 localhost/here-be-dragons:next", description = "Run the next image on port 8080" }
+next-nogil = { cmd = "docker run --rm --name here-be-dragons-next-nogil -p 8080:8080 localhost/here-be-dragons:next-nogil", description = "Run the next free-threaded image on port 8080" }
+update = { cmd = "python scripts/update.py", description = "Update version pins from version metadata" }
+docs = { cmd = "make -C docs html", description = "Build the docs site (make html)" }
 
 [feature.docs]
 # dependencies should include everything in docs/requirements.txt
 dependencies = { "jupyter" = ">=1.1.1,<2", "myst-parser" = ">=5.1.0,<6", "nbsphinx" = ">=0.9.8,<0.10", "notebook" = ">=7.6.3,<8", "pydata-sphinx-theme" = ">=0.23.0,<0.24", "sphinx" = ">=9.2.0,<10", "sphinx-copybutton" = ">=0.5.2,<0.6" }
 platforms = ["linux-64"]
-tasks = { "docs" = "make -C docs html" }
 
 [feature.dev.tasks]
-test = "pytest ./tests"
-test-network = "pytest -o addopts='' -m network ./tests"
-test-latest = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest --variant latest ./tests/test_post_build.py"
-test-latest-nogil = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest-nogil --variant latest-nogil ./tests/test_post_build.py"
-test-next = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next --variant next ./tests/test_post_build.py"
-test-next-nogil = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next-nogil --variant next-nogil ./tests/test_post_build.py"
-cov = "pytest --cov=./scripts --cov-report=term-missing"
-lint = "ruff check --fix && ruff format"
-lint-check = "ruff check && ruff format --check"
-typecheck = "ty check"
-marimo-check = "marimo check docker/here-be-dragons.py"
-check = { depends-on = ["lint-check", "typecheck", "test", "marimo-check"] }
-act = "act pull_request -W .github/workflows/ci.yml"
-gate = { depends-on = ["check", "act"] }
+test = { cmd = "pytest ./tests", description = "Run the full unit-test suite (docker gates deselected)" }
+test-network = { cmd = "pytest -o addopts='' -m network ./tests", description = "Run network/egress tests (ACT-guarded in CI)" }
+verify-base = { cmd = "python scripts/docker_gate.py --verify-base localhost/here-be-dragons:base", description = "Post-build verification for the base image (needs a docker daemon)" }
+verify-latest = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest --variant latest ./tests/test_post_build.py", description = "Post-build verification for the latest image (needs a docker daemon)" }
+verify-latest-nogil = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest-nogil --variant latest-nogil ./tests/test_post_build.py", description = "Post-build verification for the latest free-threaded image (needs a docker daemon)" }
+verify-next = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next --variant next ./tests/test_post_build.py", description = "Post-build verification for the next image (needs a docker daemon)" }
+verify-next-nogil = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next-nogil --variant next-nogil ./tests/test_post_build.py", description = "Post-build verification for the next free-threaded image (needs a docker daemon)" }
+cov = { cmd = "pytest --cov=./scripts --cov-report=term-missing", description = "Run tests with a coverage report on scripts/" }
+lint = { cmd = "ruff check --fix && ruff format", description = "Auto-fix lint issues and reformat" }
+lint-check = { cmd = "ruff check && ruff format --check", description = "Run lint + format checks without fixes" }
+typecheck = { cmd = "ty check", description = "Static type-check with ty" }
+marimo-check = { cmd = "marimo check docker/here-be-dragons.py", description = "Static check of docker/here-be-dragons.py with marimo" }
+check = { depends-on = ["lint-check", "typecheck", "test", "marimo-check"], description = "Full code gate: lint + typecheck + unit tests + marimo-check" }
+act = { cmd = "act pull_request -W .github/workflows/ci.yml", description = "Run CI locally via GitHub Actions (act)" }
+gate = { depends-on = ["check", "act"], description = "Full CI gate: check + act (build-verify-push)" }
+local-gate = { cmd = "python scripts/docker_gate.py", description = "Local CI gate orchestrator: checks + compose/bake + build/verify/manifest (needs a docker daemon)" }
+local-gate-checks = { cmd = "python scripts/docker_gate.py --skip-docker", description = "Local code-checks only (skips compose/bake/build/verify/manifest)" }
