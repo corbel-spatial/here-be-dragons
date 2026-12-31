@@ -28,6 +28,7 @@ pixi run bench-latest
 pixi run bench-latest-nogil
 python scripts/benchmark_image.py \
     --image localhost/here-be-dragons:latest \
-    --compare-image localhost/here-be-dragons:latest-nogil \
-    --force-nogil
+    --compare-image localhost/here-be-dragons:latest-nogil
 ```
+
+To run a controlled `PYTHON_GIL=1` vs `PYTHON_GIL=0` ablation on the same free-threaded image, use `--gil-mode 1` or `--gil-mode 0` (the default `--gil-mode auto` passes `PYTHON_GIL=0` only to `*-nogil` tags).

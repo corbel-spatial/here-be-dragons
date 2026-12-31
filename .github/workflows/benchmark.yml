@@ -14,7 +14,7 @@ on:
       rounds:
         description: "Timed rounds per benchmark"
         required: false
-        default: "5"
+        default: "6"
         type: string
       scale:
         description: "Workload scale multiplier"
