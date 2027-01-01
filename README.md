@@ -10,7 +10,7 @@ The Python package managers `uv` and `Pixi` come pre-installed.
 By default, running the Docker images launches a [marimo](https://marimo.io/) notebook.
 
 > [!TIP]
-> You will need to install [Docker](https://www.docker.com/get-started/). On Windows, running [Docker Desktop](https://docs.docker.com/desktop/features/wsl/) with [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/install) is recommended.
+> You will need to install [Docker](https://www.docker.com/get-started/) or [Podman](https://podman.io/get-started). On Windows, running [Docker Desktop](https://docs.docker.com/desktop/features/wsl/) with [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/install) is recommended.
 
 
 ## 🐍 Latest
@@ -34,7 +34,7 @@ To run it in your terminal:
 docker run --name here-be-dragons-latest -p 8080:8080 ghcr.io/corbel-spatial/here-be-dragons:latest
 ```
 
-### ⚡ Latest Free-Threaded (`latest-nogil` / `nogil`)
+### ⚡ Latest Free-Threaded (`latest-nogil`)
 
 Built from the same stable upstream versions as `latest`, compiled with `--disable-gil --with-mimalloc` ([PEP 703](https://peps.python.org/pep-0703/)) for multi-threaded spatial workloads without the Global Interpreter Lock (tags: `latest-nogil`, `nogil`, `stable-nogil`, `py<X.Y.Z>t`, `py<X.Y>t`).
 
