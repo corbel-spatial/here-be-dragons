@@ -1,0 +1,180 @@
+name: Benchmark Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Runner architecture"
+        required: false
+        default: "amd64"
+        type: choice
+        options:
+          - amd64
+          - arm64
+      rounds:
+        description: "Timed rounds per benchmark"
+        required: false
+        default: "6"
+        type: string
+      scale:
+        description: "Workload scale multiplier"
+        required: false
+        default: "1.0"
+        type: string
+      update_doc:
+        description: "Commit updated BENCHMARKS.md to main (amd64 only)"
+        required: false
+        default: true
+        type: boolean
+      run_gil_ablation:
+        description: "Append latest-nogil PYTHON_GIL=1 vs PYTHON_GIL=0 ablation to Job Summary"
+        required: false
+        default: false
+        type: boolean
+  workflow_run:
+    workflows:
+      - Build Images
+    types:
+      - completed
+    branches:
+      - main
+
+concurrency:
+  group: benchmark-${{ inputs.arch || 'amd64' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: read
+
+jobs:
+  check-trigger:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.decide.outputs.should_run }}
+      arch: ${{ steps.decide.outputs.arch }}
+      rounds: ${{ steps.decide.outputs.rounds }}
+      scale: ${{ steps.decide.outputs.scale }}
+      update_doc: ${{ steps.decide.outputs.update_doc }}
+      run_gil_ablation: ${{ steps.decide.outputs.run_gil_ablation }}
+    steps:
+      # https://github.com/actions/checkout
+      - uses: actions/checkout@v7
+        if: >-
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 2
+
+      - id: pycheck
+        name: Check if Python version changed
+        if: >-
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push'
+        run: >
+          python3 scripts/docker_ops.py detect-python-change
+          --base-ref HEAD~1
+          --head-ref HEAD
+          --github-output "$GITHUB_OUTPUT"
+
+      - id: decide
+        name: Resolve benchmark parameters
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            {
+              echo "should_run=true"
+              echo "arch=${{ inputs.arch }}"
+              echo "rounds=${{ inputs.rounds }}"
+              echo "scale=${{ inputs.scale }}"
+              if [ "${{ inputs.update_doc }}" = "true" ] && [ "${{ inputs.arch }}" = "amd64" ]; then
+                echo "update_doc=true"
+              else
+                echo "update_doc=false"
+              fi
+              echo "run_gil_ablation=${{ inputs.run_gil_ablation }}"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.pycheck.outputs.python_changed }}" = "true" ]; then
+            {
+              echo "should_run=true"
+              echo "arch=amd64"
+              echo "rounds=6"
+              echo "scale=1.0"
+              echo "update_doc=true"
+              echo "run_gil_ablation=false"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  benchmark:
+    needs: check-trigger
+    if: needs.check-trigger.outputs.should_run == 'true'
+    runs-on: ${{ needs.check-trigger.outputs.arch == 'arm64' && 'ubuntu-latest-arm64' || 'ubuntu-latest' }}
+    steps:
+      # https://github.com/actions/checkout
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      # https://github.com/docker/login-action
+      - uses: docker/login-action@v4
+        if: ${{ !env.ACT }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull published variants
+        run: |
+          for v in latest latest-nogil next next-nogil; do
+            docker pull "ghcr.io/corbel-spatial/here-be-dragons:${v}"
+          done
+
+      - name: Run 6-column dual-mode benchmark matrix
+        run: |
+          {
+            echo "## Benchmark Matrix (${{ needs.check-trigger.outputs.arch }}, rounds=${{ needs.check-trigger.outputs.rounds }}, scale=${{ needs.check-trigger.outputs.scale }})"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/benchmark_image.py \
+            --matrix \
+            --namespace ghcr.io/corbel-spatial/ \
+            --rounds "${{ needs.check-trigger.outputs.rounds }}" \
+            --scale "${{ needs.check-trigger.outputs.scale }}" \
+            --markdown \
+            --output "benchmark-matrix-${{ needs.check-trigger.outputs.arch }}.json" \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
+            --markdown-report BENCHMARKS.md
+
+      - name: Run optional PYTHON_GIL=1 vs PYTHON_GIL=0 ablation
+        if: ${{ needs.check-trigger.outputs.run_gil_ablation == 'true' }}
+        run: |
+          python3 scripts/benchmark_image.py \
+            --gil-ablation "ghcr.io/corbel-spatial/here-be-dragons:latest-nogil" \
+            --rounds "${{ needs.check-trigger.outputs.rounds }}" \
+            --scale "${{ needs.check-trigger.outputs.scale }}" \
+            --markdown \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark JSON report
+        # https://github.com/actions/upload-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-matrix-${{ needs.check-trigger.outputs.arch }}
+          path: benchmark-matrix-${{ needs.check-trigger.outputs.arch }}.json
+
+      - name: Commit updated BENCHMARKS.md to main
+        if: ${{ !env.ACT && needs.check-trigger.outputs.update_doc == 'true' }}
+        run: |
+          if ! git diff --quiet BENCHMARKS.md; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add BENCHMARKS.md
+            git commit -m "docs(bench): update BENCHMARKS.md (${{ needs.check-trigger.outputs.arch }})"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi

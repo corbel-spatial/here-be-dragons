@@ -6,3 +6,11 @@ testpaths = [
 pythonpath = [
     "./scripts"
 ]
+markers = [
+    "network: tests that require live network access (skipped by default)",
+    "post_build: post-build Docker image verification tests (requires Docker)",
+]
+addopts = [
+    "-m",
+    "not network and not post_build",
+]

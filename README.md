@@ -4,7 +4,7 @@ A helpful Docker image for bleeding-edge spatial data analysis in Python.
 
 Tricky dependencies are built from source so you can run the latest Python geoprocessing libraries that depend on Arrow, GDAL, GEOS, and PROJ.
 
-The images are built on top of the most recent Ubuntu release (`ubuntu:rolling`) with [optimized](https://github.com/python/cpython#profile-guided-optimization) Python builds.
+The images are built on top of the most recent Ubuntu release (`ubuntu:rolling`) with [optimized](https://github.com/python/cpython#profile-guided-optimization) Python builds (including [free-threaded / no-GIL](https://peps.python.org/pep-0703/) variants).
 The Python package managers `uv` and `Pixi` come pre-installed.
 
 By default, running the Docker images launches a [marimo](https://marimo.io/) notebook.
@@ -20,7 +20,7 @@ By default, running the Docker images launches a [marimo](https://marimo.io/) no
 [![GEOS Version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcorbel-spatial%2Fhere-be-dragons%2Frefs%2Fheads%2Fmain%2Fversions.env&search=(GEOS_VER%3D)(.*)&replace=%242&logo=osgeo&logoColor=green&label=GEOS&labelColor=slategray&color=slategray)](https://github.com/libgeos/geos/releases)
 [![PROJ Version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcorbel-spatial%2Fhere-be-dragons%2Frefs%2Fheads%2Fmain%2Fversions.env&search=(PROJ_VER%3D)(.*)&replace=%242&logo=osgeo&logoColor=green&label=PROJ&labelColor=slategray&color=slategray)](https://github.com/OSGeo/PROJ/releases)
 
-[![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/corbel-spatial/here-be-dragons/build-latest.yml?branch=main)](https://github.com/corbel-spatial/here-be-dragons/actions/workflows/build-latest.yml?query=branch%3Amain)
+[![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/corbel-spatial/here-be-dragons/build.yml?branch=main)](https://github.com/corbel-spatial/here-be-dragons/actions/workflows/build.yml?query=branch%3Amain)
 [![Ubuntu Version](https://img.shields.io/docker/v/_/ubuntu/rolling?logo=ubuntu&logoColor=white&label=ubuntu&labelColor=tomato&color=tomato)](https://hub.docker.com/_/ubuntu)
 [![Marimo Version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcorbel-spatial%2Fhere-be-dragons%2Frefs%2Fheads%2Fmain%2Fversions.env&search=(MARIMO_VER%3D)(.*)&replace=%242&label=%F0%9F%8D%83%20%20marimo&labelColor=darkgreen&color=darkgreen)](https://github.com/marimo-team/marimo/releases)
 [![Pixi](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fprefix-dev%2Fpixi%2Fmain%2Fassets%2Fbadge%2Fv0.json&label=%E2%9C%A8)](https://pixi.sh)
@@ -34,6 +34,17 @@ To run it in your terminal:
 docker run --name here-be-dragons-latest -p 8080:8080 ghcr.io/corbel-spatial/here-be-dragons:latest
 ```
 
+### ⚡ Latest Free-Threaded (`latest-nogil` / `nogil`)
+
+Built from the same stable upstream versions as `latest`, compiled with `--disable-gil --with-mimalloc` ([PEP 703](https://peps.python.org/pep-0703/)) for multi-threaded spatial workloads without the Global Interpreter Lock (tags: `latest-nogil`, `nogil`, `stable-nogil`, `py<X.Y.Z>t`, `py<X.Y>t`).
+
+```shell
+docker run --name here-be-dragons-latest-nogil -p 8080:8080 ghcr.io/corbel-spatial/here-be-dragons:latest-nogil
+```
+
+> [!TIP]
+> Pass `-e PYTHON_GIL=0` to keep the GIL disabled even when importing C/SWIG extension modules that have not yet declared `Py_MOD_GIL_NOT_USED`.
+
 ## 🔥 Next
 [![Next Python Version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcorbel-spatial%2Fhere-be-dragons%2Frefs%2Fheads%2Fmain%2Fversions.env&search=(PYTHON_VER_NEXT%3D)(.*)&replace=%242&logo=python&logoColor=yellow&label=python&labelColor=steelblue&color=steelblue)](https://github.com/python/cpython/tags)
 [![Next Arrow Version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcorbel-spatial%2Fhere-be-dragons%2Frefs%2Fheads%2Fmain%2Fversions.env&search=(ARROW_VER_NEXT%3D)(.*)&replace=%242&logo=apache&logoColor=orange&label=%20&labelColor=mediumpurple&color=mediumpurple)](https://github.com/apache/arrow/tags)
@@ -41,13 +52,13 @@ docker run --name here-be-dragons-latest -p 8080:8080 ghcr.io/corbel-spatial/her
 [![GEOS Version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcorbel-spatial%2Fhere-be-dragons%2Frefs%2Fheads%2Fmain%2Fversions.env&search=(GEOS_VER%3D)(.*)&replace=%242&logo=osgeo&logoColor=green&label=GEOS&labelColor=slategray&color=slategray)](https://github.com/libgeos/geos/tags)
 [![PROJ Version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcorbel-spatial%2Fhere-be-dragons%2Frefs%2Fheads%2Fmain%2Fversions.env&search=(PROJ_VER%3D)(.*)&replace=%242&logo=osgeo&logoColor=green&label=PROJ&labelColor=slategray&color=slategray)](https://github.com/OSGeo/PROJ/tags)
 
-[![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/corbel-spatial/here-be-dragons/build-next.yml?branch=main)](https://github.com/corbel-spatial/here-be-dragons/actions/workflows/build-next.yml?query=branch%3Amain)
+[![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/corbel-spatial/here-be-dragons/build.yml?branch=main)](https://github.com/corbel-spatial/here-be-dragons/actions/workflows/build.yml?query=branch%3Amain)
 [![Ubuntu Version](https://img.shields.io/docker/v/_/ubuntu/rolling?logo=ubuntu&logoColor=white&label=ubuntu&labelColor=tomato&color=tomato)](https://hub.docker.com/_/ubuntu)
 [![Marimo Version](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcorbel-spatial%2Fhere-be-dragons%2Frefs%2Fheads%2Fmain%2Fversions.env&search=(MARIMO_VER%3D)(.*)&replace=%242&label=%F0%9F%8D%83%20%20marimo&labelColor=darkgreen&color=darkgreen)](https://github.com/marimo-team/marimo/releases)
 [![Pixi](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fprefix-dev%2Fpixi%2Fmain%2Fassets%2Fbadge%2Fv0.json&label=%E2%9C%A8)](https://pixi.sh)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 
-This Docker image is the **experimental** version intended for testing the latest pre-release version of Python against Arrow, GDAL, GEOS, and PROJ. 
+This Docker image is the **experimental** version intended for testing the latest pre-release version of Python against Arrow, GDAL, GEOS, and PROJ.
 Failing builds might indicate that issues are on the horizon.
 Some extra packages (`mapclassify`, etc.) may not be included in this image.
 
@@ -55,11 +66,13 @@ Some extra packages (`mapclassify`, etc.) may not be included in this image.
 docker run --name here-be-dragons-next -p 8080:8080 ghcr.io/corbel-spatial/here-be-dragons:next
 ```
 
-## 🚧 To-do List
+### 🧪 Next Free-Threaded (`next-nogil`)
 
-- Add variants built with freethreaded Python (`--disable-gil`)
-- Create a benchmark suite and check new releases for performance regressions
-- Add more packages upon request - please open an issue!
+Combines pre-release / `main` CPython, Arrow, and GDAL with `--disable-gil --with-mimalloc` to surface upcoming free-threading regressions early (tags: `next-nogil`, `experimental-nogil`, `py<NEXT_TAG>t`, `py<NEXT_TAG_SHORT>t`).
+
+```shell
+docker run --name here-be-dragons-next-nogil -p 8080:8080 ghcr.io/corbel-spatial/here-be-dragons:next-nogil
+```
 
 ## 📚 References 
 

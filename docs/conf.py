@@ -1,13 +1,12 @@
 import os
 import sys
 
-
 sys.path.insert(0, os.path.abspath(os.path.join("..", "src")))
 
 # -- Project information -----------------------------------------------------
 
 project = "here-be-dragons"
-copyright = "2026"  # noqa
+copyright = "2026"
 author = "Peter Von der Porten"
 
 

@@ -7,35 +7,66 @@ python = ">=3.14.9,<3.16"
 python-dotenv = ">=1.2.4,<2"
 semver = ">=3.1.0,<4"
 
-[environments]
-default = ["default"]
-dev = ["dev"]
-docs = { features = ["docs"], solve-group = "docs" }
-
 [tasks]
-build-base = "docker context use default && docker compose --project-directory docker --env-file versions.env --progress plain build base"
-build-latest = { cmd = "docker compose --project-directory docker --env-file versions.env --progress plain build latest", depends-on = ["build-base"] }
-build-next = { cmd = "docker compose --project-directory docker --env-file versions.env --progress plain build next", depends-on = ["build-base"] }
-latest = "docker run --rm --name here-be-dragons-latest -p 8080:8080 localhost/here-be-dragons:latest"
-next = "docker run --rm --name here-be-dragons-next -p 8080:8080 localhost/here-be-dragons:next"
-update = "python scripts/update.py"
+build-base = { cmd = "python scripts/docker_ops.py build base", description = "Build the internal base image (GEOS + PROJ + grids)" }
+build-deps-latest = { cmd = "python scripts/docker_ops.py build deps-latest", depends-on = ["build-base"], description = "Build the internal deps-latest image (GDAL + Arrow C++ for latest)" }
+build-deps-next = { cmd = "python scripts/docker_ops.py build deps-next", depends-on = ["build-base"], description = "Build the internal deps-next image (GDAL + Arrow C++ for next)" }
+build-latest = { cmd = "python scripts/docker_ops.py build latest", depends-on = ["build-deps-latest"], description = "Build the latest GIL image (depends on build-deps-latest)" }
+build-latest-nogil = { cmd = "python scripts/docker_ops.py build latest-nogil", depends-on = ["build-deps-latest"], description = "Build the latest free-threaded (no-GIL) image (depends on build-deps-latest)" }
+build-next = { cmd = "python scripts/docker_ops.py build next", depends-on = ["build-deps-next"], description = "Build the next GIL image (depends on build-deps-next)" }
+build-next-nogil = { cmd = "python scripts/docker_ops.py build next-nogil", depends-on = ["build-deps-next"], description = "Build the next free-threaded (no-GIL) image (depends on build-deps-next)" }
+latest = { cmd = "docker run --rm --name here-be-dragons-latest -p 8080:8080 localhost/here-be-dragons:latest", description = "Run the latest image on port 8080 (localhost/ namespace, no registry push)" }
+latest-nogil = { cmd = "docker run --rm --name here-be-dragons-latest-nogil -p 8080:8080 localhost/here-be-dragons:latest-nogil", description = "Run the latest free-threaded image on port 8080" }
+next = { cmd = "docker run --rm --name here-be-dragons-next -p 8080:8080 localhost/here-be-dragons:next", description = "Run the next image on port 8080" }
+next-nogil = { cmd = "docker run --rm --name here-be-dragons-next-nogil -p 8080:8080 localhost/here-be-dragons:next-nogil", description = "Run the next free-threaded image on port 8080" }
+update = { cmd = "python scripts/update.py", description = "Update version pins from version metadata" }
 
-[feature.docs]
-# dependencies should include everything in docs/requirements.txt
-dependencies = { "jupyter" = ">=1.1.1,<2", "myst-parser" = ">=5.1.0,<6", "nbsphinx" = ">=0.9.8,<0.10", "notebook" = ">=7.6.3,<8", "pydata-sphinx-theme" = ">=0.23.0,<0.24", "sphinx" = ">=9.2.0,<10", "sphinx-copybutton" = ">=0.5.2,<0.6" }
-platforms = ["linux-64"]
-tasks = { "docs" = "make -C docs html" }
-
-[feature.dev.dependencies]
+[environments.dev.dependencies]
+act = ">=0.2.99,<0.3"
 expat = ">=2.8.5,<3"
 geopandas = ">=1.2.0,<2"
 lonboard = ">=0.17.0,<0.18"
 marimo = ">=0.25.1,<0.26"
 pixi-pycharm = ">=0.0.12,<0.0.13"
+pylint = ">=4.2.1,<5"
 pytest = ">=9.1.1,<10"
 pytest-cov = ">=7.1.0,<8"
 ruff = ">=0.17.1,<0.18"
+ty = ">=1.5.0,<2"
 
-[feature.dev.tasks]
-test = "pytest ./tests"
-cov = "pytest --cov=./scripts --cov-report=term-missing"
+[environments.dev.tasks]
+act = { cmd = "act pull_request -W .github/workflows/ci.yml", description = "Run CI locally via GitHub Actions (act)" }
+bench-compare = { cmd = "python scripts/benchmark_image.py --compare", description = "Compare 2+ saved benchmark JSON reports (first is baseline)" }
+bench-doc = { cmd = "python scripts/benchmark_image.py --matrix --markdown-report BENCHMARKS.md", description = "Run the 6-column dual-mode benchmark matrix and write BENCHMARKS.md" }
+bench-latest = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:latest", description = "Run the benchmark suite inside the latest image" }
+bench-latest-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:latest-nogil", description = "Run the benchmark suite inside the latest free-threaded image (auto PYTHON_GIL=0)" }
+bench-matrix = { cmd = "python scripts/benchmark_image.py --matrix", description = "Run the 6-column dual-mode benchmark matrix (default + PYTHON_GIL=0 for *-nogil)" }
+bench-next = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:next", description = "Run the benchmark suite inside the next image" }
+bench-next-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:next-nogil", description = "Run the benchmark suite inside the next free-threaded image (auto PYTHON_GIL=0)" }
+check = { depends-on = ["lint-check", "typecheck", "test", "marimo-check"], description = "Full code gate: lint + typecheck + unit tests + marimo-check" }
+cov = { cmd = "pytest --cov=./scripts --cov-report=term-missing", description = "Run tests with a coverage report on scripts/" }
+gate = { depends-on = ["check", "act"], description = "Full CI gate: check + act (build-verify-push)" }
+lint = { cmd = "ruff check --fix scripts/ tests/ tools/ && ruff format scripts/ tests/ tools/", description = "Run linter" }
+lint-check = { cmd = "ruff check && ruff format --check", description = "Run lint + format checks without fixes" }
+lint-dup = { cmd = "pylint --disable=all --enable=duplicate-code scripts/ tests/ tools/ --min-similarity-lines 12", description = "Detect duplicated Python code" }
+local-gate = { cmd = "python scripts/docker_gate.py", description = "Local CI gate orchestrator: checks + compose/bake + build/verify/manifest (needs a docker daemon)" }
+local-gate-checks = { cmd = "python scripts/docker_gate.py --skip-docker", description = "Local code-checks only (skips compose/bake/build/verify/manifest)" }
+marimo-check = { cmd = "marimo check docker/here-be-dragons.py", description = "Static check of docker/here-be-dragons.py with marimo" }
+test = { cmd = "pytest ./tests", description = "Run the full unit-test suite (docker gates deselected)" }
+test-network = { cmd = "pytest -o addopts='' -m network ./tests", description = "Run network/egress tests (ACT-guarded in CI)" }
+typecheck = { cmd = "ty check --fix scripts/ tests/ tools/", description = "Run typechecking" }
+verify-base = { cmd = "python scripts/docker_gate.py --verify-base localhost/here-be-dragons:base", description = "Post-build verification for the base image (needs a docker daemon)" }
+verify-deps-latest = { cmd = "python scripts/docker_gate.py --verify-deps localhost/here-be-dragons:deps-latest --track latest", description = "Post-build verification for deps-latest (GDAL + Arrow C++)" }
+verify-deps-next = { cmd = "python scripts/docker_gate.py --verify-deps localhost/here-be-dragons:deps-next --track next", description = "Post-build verification for deps-next (GDAL + Arrow C++)" }
+verify-latest = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest --variant latest ./tests/test_post_build.py", description = "Post-build verification for the latest image (needs a docker daemon)" }
+verify-latest-nogil = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:latest-nogil --variant latest-nogil ./tests/test_post_build.py", description = "Post-build verification for the latest free-threaded image (needs a docker daemon)" }
+verify-next = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next --variant next ./tests/test_post_build.py", description = "Post-build verification for the next image (needs a docker daemon)" }
+verify-next-nogil = { cmd = "pytest -v -o addopts='' -m post_build --image localhost/here-be-dragons:next-nogil --variant next-nogil ./tests/test_post_build.py", description = "Post-build verification for the next free-threaded image (needs a docker daemon)" }
+
+[environments.docs]
+# dependencies should include everything in docs/requirements.txt
+dependencies = { "jupyter" = ">=1.1.1,<2", "myst-parser" = ">=5.1.0,<6", "nbsphinx" = ">=0.9.8,<0.10", "notebook" = ">=7.6.3,<8", "pydata-sphinx-theme" = ">=0.23.0,<0.24", "sphinx" = ">=9.2.0,<10", "sphinx-copybutton" = ">=0.5.2,<0.6" }
+platforms = ["linux-64"]
+
+[environments.docs.tasks]
+docs = { cmd = "make -C docs html", description = "Build the docs site (make html)" }

@@ -9,11 +9,14 @@
       <sourceFolder url="file://$MODULE_DIR$/.pixi/envs/dev/DLLs" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/.pixi/envs/dev/Lib" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/.pixi/envs/dev/Lib/site-packages" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/.pixi/envs/dev/lib/python3.14" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/.pixi/envs/dev/lib/python3.14/lib-dynload" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/.pixi/envs/dev/lib/python3.14/site-packages" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/.pixi/envs/default" />
       <excludeFolder url="file://$MODULE_DIR$/.pixi/envs/dev" />
       <excludeFolder url="file://$MODULE_DIR$/.pixi" />
     </content>
-    <orderEntry type="jdk" jdkName="dev (here-be-dragons)" jdkType="Python SDK" />
+    <orderEntry type="jdk" jdkName="C:\home\worker\here-be-dragons\.pixi\envs\dev\bin\python" jdkType="Python SDK" />
     <orderEntry type="sourceFolder" forTests="false" />
   </component>
 </module>
