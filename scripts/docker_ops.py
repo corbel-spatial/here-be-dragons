@@ -231,6 +231,42 @@ def parse_versions_env_text(content: str) -> dict[str, str]:
     return values
 
 
+PYTHON_VERSION_KEYS: frozenset[str] = frozenset(
+    {"PYTHON_VER_LATEST", "PYTHON_VER_NEXT"}
+)
+
+
+def python_version_changed(old_text: str, new_text: str) -> bool:
+    """Return True if ``PYTHON_VER_LATEST`` or ``PYTHON_VER_NEXT`` changed."""
+    return bool(diff_versions_env_keys(old_text, new_text) & PYTHON_VERSION_KEYS)
+
+
+def detect_python_change(
+    *,
+    base_ref: str = "HEAD~1",
+    head_ref: str = "HEAD",
+    repo_root: Path = REPO_ROOT,
+) -> bool:
+    """Return True if ``versions.env`` changed a Python version between two git refs."""
+    old_proc = subprocess.run(
+        ["git", "show", f"{base_ref}:versions.env"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    new_proc = subprocess.run(
+        ["git", "show", f"{head_ref}:versions.env"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if old_proc.returncode != 0 or new_proc.returncode != 0:
+        return False
+    return python_version_changed(old_proc.stdout, new_proc.stdout)
+
+
 def diff_versions_env_keys(old_text: str, new_text: str) -> set[str]:
     """Return keys whose values changed between two ``versions.env`` snapshots."""
     old = parse_versions_env_text(old_text)
@@ -547,6 +583,19 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional path to $GITHUB_OUTPUT to append boolean target flags.",
     )
 
+    py_change_parser = subparsers.add_parser(
+        "detect-python-change",
+        help="Check whether PYTHON_VER_LATEST or PYTHON_VER_NEXT changed in versions.env.",
+    )
+    py_change_parser.add_argument("--base-ref", default="HEAD~1")
+    py_change_parser.add_argument("--head-ref", default="HEAD")
+    py_change_parser.add_argument(
+        "--github-output",
+        type=Path,
+        default=None,
+        help="Optional path to $GITHUB_OUTPUT to append python_changed=true|false.",
+    )
+
     args = parser.parse_args(argv)
 
     if args.command == "build":
@@ -593,6 +642,17 @@ def main(argv: list[str] | None = None) -> int:
             lines = [f"{k}={'true' if v else 'false'}\n" for k, v in plan.items()]
             with args.github_output.open("a", encoding="utf-8") as fh:
                 fh.writelines(lines)
+        return 0
+
+    if args.command == "detect-python-change":
+        changed = detect_python_change(
+            base_ref=args.base_ref,
+            head_ref=args.head_ref,
+        )
+        print(json.dumps({"python_changed": changed}, indent=2))
+        if args.github_output is not None:
+            with args.github_output.open("a", encoding="utf-8") as fh:
+                fh.write(f"python_changed={'true' if changed else 'false'}\n")
         return 0
 
     return 2  # pragma: no cover

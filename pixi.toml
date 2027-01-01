@@ -37,10 +37,10 @@ ty = ">=1.5.0,<2"
 [environments.dev.tasks]
 act = { cmd = "act pull_request -W .github/workflows/ci.yml", description = "Run CI locally via GitHub Actions (act)" }
 bench-compare = { cmd = "python scripts/benchmark_image.py --compare", description = "Compare 2+ saved benchmark JSON reports (first is baseline)" }
-bench-doc = { cmd = "python scripts/benchmark_image.py --matrix --markdown-report BENCHMARKS.md", description = "Run the 4-variant benchmark matrix and write BENCHMARKS.md" }
+bench-doc = { cmd = "python scripts/benchmark_image.py --matrix --markdown-report BENCHMARKS.md", description = "Run the 6-column dual-mode benchmark matrix and write BENCHMARKS.md" }
 bench-latest = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:latest", description = "Run the benchmark suite inside the latest image" }
 bench-latest-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:latest-nogil", description = "Run the benchmark suite inside the latest free-threaded image (auto PYTHON_GIL=0)" }
-bench-matrix = { cmd = "python scripts/benchmark_image.py --matrix", description = "Run benchmarks across all 4 local variants and print a comparison matrix" }
+bench-matrix = { cmd = "python scripts/benchmark_image.py --matrix", description = "Run the 6-column dual-mode benchmark matrix (default + PYTHON_GIL=0 for *-nogil)" }
 bench-next = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:next", description = "Run the benchmark suite inside the next image" }
 bench-next-nogil = { cmd = "python scripts/benchmark_image.py --image localhost/here-be-dragons:next-nogil", description = "Run the benchmark suite inside the next free-threaded image (auto PYTHON_GIL=0)" }
 check = { depends-on = ["lint-check", "typecheck", "test", "marimo-check"], description = "Full code gate: lint + typecheck + unit tests + marimo-check" }

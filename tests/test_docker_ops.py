@@ -360,3 +360,31 @@ def test_detect_changes_cli_writes_github_output(tmp_path: Path) -> None:
     assert lines["latest_nogil"] == "true"
     assert lines["base"] == "false"
     assert lines["deps_latest"] == "false"
+
+
+def test_python_version_changed() -> None:
+    base = (
+        "PYTHON_VER_LATEST=v3.15.3\n"
+        "PYTHON_VER_NEXT=v3.16.0a3\n"
+        "GDAL_VER_LATEST=v3.13.4\n"
+        "ARROW_VER_NEXT=apache-arrow-28.0.0.dev\n"
+        "MARIMO_VER=0.26.1\n"
+    )
+    assert docker_ops.python_version_changed(base, base.replace("v3.15.3", "v3.15.4"))
+    assert docker_ops.python_version_changed(
+        base, base.replace("v3.16.0a3", "v3.16.0a4")
+    )
+    assert not docker_ops.python_version_changed(
+        base, base.replace("v3.13.4", "v3.13.5")
+    )
+    assert not docker_ops.python_version_changed(base, base.replace("0.26.1", "0.26.2"))
+
+
+def test_detect_python_change_cli_writes_github_output(tmp_path: Path) -> None:
+    gh_out = tmp_path / "github_output.txt"
+    with patch("docker_ops.detect_python_change", return_value=True):
+        assert (
+            docker_ops.main(["detect-python-change", "--github-output", str(gh_out)])
+            == 0
+        )
+    assert gh_out.read_text(encoding="utf-8").strip() == "python_changed=true"

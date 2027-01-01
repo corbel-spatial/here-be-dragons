@@ -269,13 +269,19 @@ def test_main_matrix_mode_mocked_docker(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
-        is_nogil = "PYTHON_GIL=0" in cmd
-        ms = 16.0 if is_nogil else 56.0
+        is_forced_nogil = "PYTHON_GIL=0" in cmd
+        is_nogil_img = any(
+            part.endswith("-nogil") for part in cmd if "here-be-dragons:" in part
+        )
+        ms = 16.0 if is_forced_nogil else 56.0
         payload = {
             "metadata": {
                 "python_version": "3.15.3",
-                "py_gil_disabled_build": is_nogil,
-                "gil_enabled_runtime": not is_nogil,
+                "py_gil_disabled_build": is_nogil_img,
+                "gil_enabled_runtime": not is_forced_nogil,
+                "gil_reenabled_by": (
+                    ["osgeo.gdal"] if (is_nogil_img and not is_forced_nogil) else []
+                ),
                 "cpu_count": 4,
                 "threads": 4,
                 "rounds": 2,
@@ -295,7 +301,7 @@ def test_main_matrix_mode_mocked_docker(
                     "stdev_ms": 0.0,
                     "cv_pct": 0.0,
                     "ops_per_sec": 1000.0,
-                    "speedup": 3.5 if is_nogil else 1.0,
+                    "speedup": 3.5 if is_forced_nogil else 1.0,
                 }
             ],
         }
@@ -324,11 +330,21 @@ def test_main_matrix_mode_mocked_docker(
             ]
         )
     assert rc == 0
-    assert m_run.call_count == 4
-    # Verify auto-detection passed PYTHON_GIL=0 only to *-nogil variants
+    assert m_run.call_count == 6
+    # Default --matrix runs 6 columns: latest, latest-nogil (default),
+    # latest-nogil (GIL=0), next, next-nogil (default), next-nogil (GIL=0)
     nogil_flags = ["PYTHON_GIL=0" in c.args[0] for c in m_run.call_args_list]
-    assert nogil_flags == [False, True, False, True]
+    assert nogil_flags == [False, False, True, False, False, True]
     assert out_json.is_file()
+    saved = json.loads(out_json.read_text(encoding="utf-8"))
+    assert list(saved.keys()) == [
+        "latest",
+        "latest-nogil (default)",
+        "latest-nogil (GIL=0)",
+        "next",
+        "next-nogil (default)",
+        "next-nogil (GIL=0)",
+    ]
     assert summary_md.is_file()
     assert report_md.is_file()
     doc = report_md.read_text(encoding="utf-8")
@@ -341,8 +357,11 @@ def test_main_matrix_mode_mocked_docker(
     assert "| Benchmark | Description |" in doc
     assert "Pure-Python haversine math" in doc
     assert "`latest` (`3.15.3`, base)" in doc
-    assert "`latest-nogil` (`3.15.3t`)" in doc
+    assert "`latest-nogil (default)` (`3.15.3t`)" in doc
+    assert "`latest-nogil (GIL=0)` (`3.15.3t`)" in doc
     assert "`PYTHON_GIL=0`" in doc
+    assert "> [!WARNING] GIL re-enabled on import without `PYTHON_GIL=0`:" in doc
+    assert "`osgeo.gdal`" in doc
     for verbose_heading in (
         "Overall Ranking",
         "Throughput Summary",
@@ -353,6 +372,86 @@ def test_main_matrix_mode_mocked_docker(
     for old_emoji in ("📊", "🏆", "🧪", "⚡", "🧵", "🚀", "🔬", "🟢", "🔴"):
         assert old_emoji not in doc
     assert "**3.50x**" in capsys.readouterr().out
+
+    # --no-dual-nogil falls back to the 4-variant matrix
+    with patch.object(
+        benchmark_image.subprocess, "run", side_effect=fake_run
+    ) as m_run4:
+        rc4 = benchmark_image.main(
+            ["--matrix", "--no-dual-nogil", "--rounds", "2", "--passes", "1"]
+        )
+    assert rc4 == 0
+    assert m_run4.call_count == 4
+    assert ["PYTHON_GIL=0" in c.args[0] for c in m_run4.call_args_list] == [
+        False,
+        True,
+        False,
+        True,
+    ]
+
+
+def test_gil_ablation_mode_mocked_docker(tmp_path: Path) -> None:
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        seen_cmds.append(cmd)
+        is_gil0 = "PYTHON_GIL=0" in cmd
+        ms = 18.0 if is_gil0 else 60.0
+        payload = {
+            "metadata": {
+                "python_version": "3.15.3",
+                "py_gil_disabled_build": True,
+                "gil_enabled_runtime": not is_gil0,
+            },
+            "benchmarks": [
+                {
+                    "name": "python_haversine_4t",
+                    "category": "python_cpu",
+                    "unit": "pts",
+                    "work_units": 1000,
+                    "threads": 4,
+                    "rounds": 2,
+                    "median_ms": ms,
+                    "min_ms": ms,
+                    "max_ms": ms,
+                    "stdev_ms": 0.0,
+                    "cv_pct": 0.0,
+                    "ops_per_sec": 1000.0,
+                }
+            ],
+        }
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    out_json = tmp_path / "ablation.json"
+    summary_md = tmp_path / "summary.md"
+    with patch.object(benchmark_image.subprocess, "run", side_effect=fake_run):
+        rc = benchmark_image.main(
+            [
+                "--gil-ablation",
+                "localhost/here-be-dragons:latest-nogil",
+                "--passes",
+                "1",
+                "--rounds",
+                "2",
+                "--markdown",
+                "--output",
+                str(out_json),
+                "--summary-file",
+                str(summary_md),
+            ]
+        )
+    assert rc == 0
+    assert len(seen_cmds) == 2
+    assert "PYTHON_GIL=1" in seen_cmds[0]
+    assert "PYTHON_GIL=0" in seen_cmds[1]
+    assert list(json.loads(out_json.read_text(encoding="utf-8")).keys()) == [
+        "latest-nogil (GIL=1)",
+        "latest-nogil (GIL=0)",
+    ]
+    summary_text = summary_md.read_text(encoding="utf-8")
+    assert "## PYTHON_GIL=1 vs PYTHON_GIL=0 Ablation (`latest-nogil`)" in summary_text
+    assert "`latest-nogil (GIL=1)` (ms)" in summary_text
+    assert "`latest-nogil (GIL=0)` (ms)" in summary_text
 
 
 def test_format_benchmarks_doc_ranking_and_indicators() -> None:

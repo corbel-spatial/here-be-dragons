@@ -59,6 +59,13 @@ _NOGIL_TAG_RE = re.compile(
 )
 
 
+@dataclass(frozen=True)
+class RunSpec:
+    label: str
+    image: str
+    gil_env: str | None
+
+
 @dataclass
 class BenchResult:
     name: str
@@ -2074,7 +2081,26 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--matrix",
         action="store_true",
-        help="Run all 4 user-facing variants (latest, latest-nogil, next, next-nogil).",
+        help=(
+            "Run the 6-column dual-mode matrix (latest, latest-nogil (default), "
+            "latest-nogil (GIL=0), next, next-nogil (default), next-nogil (GIL=0))."
+        ),
+    )
+    parser.add_argument(
+        "--no-dual-nogil",
+        action="store_true",
+        help=(
+            "In --matrix mode, run only 4 variants instead of comparing both default "
+            "(PYTHON_GIL unset) and PYTHON_GIL=0 for *-nogil images."
+        ),
+    )
+    parser.add_argument(
+        "--gil-ablation",
+        metavar="IMAGE",
+        help=(
+            "Run an interleaved PYTHON_GIL=1 vs PYTHON_GIL=0 ablation on IMAGE "
+            "and print a comparison table."
+        ),
     )
     parser.add_argument(
         "--namespace",
@@ -2268,6 +2294,75 @@ def _merge_pass_reports(pass_reports: Sequence[dict[str, Any]]) -> dict[str, Any
     }
 
 
+def _build_matrix_specs(namespace: str, args: argparse.Namespace) -> list[RunSpec]:
+    """Build RunSpec entries for ``--matrix`` (6-column dual-mode by default)."""
+    use_dual = (
+        not getattr(args, "no_dual_nogil", False)
+        and not getattr(args, "force_nogil", False)
+        and not getattr(args, "no_auto_nogil", False)
+        and getattr(args, "gil_mode", "auto") == "auto"
+    )
+    if use_dual:
+        latest_img = f"{namespace}here-be-dragons:latest"
+        latest_ng_img = f"{namespace}here-be-dragons:latest-nogil"
+        next_img = f"{namespace}here-be-dragons:next"
+        next_ng_img = f"{namespace}here-be-dragons:next-nogil"
+        return [
+            RunSpec("latest", latest_img, None),
+            RunSpec("latest-nogil (default)", latest_ng_img, None),
+            RunSpec("latest-nogil (GIL=0)", latest_ng_img, "0"),
+            RunSpec("next", next_img, None),
+            RunSpec("next-nogil (default)", next_ng_img, None),
+            RunSpec("next-nogil (GIL=0)", next_ng_img, "0"),
+        ]
+
+    specs: list[RunSpec] = []
+    for variant in DEFAULT_MATRIX_VARIANTS:
+        image = f"{namespace}here-be-dragons:{variant}"
+        specs.append(RunSpec(variant, image, _resolve_gil_env(image, args)))
+    return specs
+
+
+def _run_interleaved_specs(
+    specs: Sequence[RunSpec],
+    *,
+    args: argparse.Namespace,
+    selected: Sequence[str] | None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Run ``specs`` across rotated interleaved passes to minimize thermal/host drift."""
+    passes = args.passes if args.passes is not None else (3 if len(specs) > 1 else 1)
+    if passes < 1:
+        raise ValueError(f"--passes must be >= 1, got {passes}")
+
+    rounds_per_pass = max(1, math.ceil(args.rounds / passes))
+    per_spec: dict[int, list[dict[str, Any]]] = {i: [] for i in range(len(specs))}
+    n_specs = len(specs)
+
+    for pass_idx in range(passes):
+        order = [(i + pass_idx) % n_specs for i in range(n_specs)]
+        for spec_idx in order:
+            spec = specs[spec_idx]
+            pass_label = f" (pass {pass_idx + 1}/{passes})" if passes > 1 else ""
+            print(
+                f"Running benchmark on {spec.label} [{spec.image}] "
+                f"(PYTHON_GIL={spec.gil_env if spec.gil_env is not None else 'default'})"
+                f"{pass_label}...",
+                file=sys.stderr,
+            )
+            rep = run_in_docker(
+                spec.image,
+                rounds=rounds_per_pass,
+                threads=args.threads,
+                scale=args.scale,
+                only=selected,
+                gil_env=spec.gil_env,
+                cpus=args.cpus,
+            )
+            per_spec[spec_idx].append(rep)
+
+    return [(specs[i].label, _merge_pass_reports(per_spec[i])) for i in range(n_specs)]
+
+
 def _run_interleaved_images(
     images: Sequence[str],
     *,
@@ -2275,41 +2370,11 @@ def _run_interleaved_images(
     selected: Sequence[str] | None,
 ) -> list[tuple[str, dict[str, Any]]]:
     """Run ``images`` across rotated interleaved passes to minimize thermal/host drift."""
-    passes = args.passes if args.passes is not None else (3 if len(images) > 1 else 1)
-    if passes < 1:
-        raise ValueError(f"--passes must be >= 1, got {passes}")
-
-    rounds_per_pass = max(1, math.ceil(args.rounds / passes))
-    per_image: dict[int, list[dict[str, Any]]] = {i: [] for i in range(len(images))}
-    n_imgs = len(images)
-
-    for pass_idx in range(passes):
-        order = [(i + pass_idx) % n_imgs for i in range(n_imgs)]
-        for img_idx in order:
-            image = images[img_idx]
-            gil_env = _resolve_gil_env(image, args)
-            pass_label = f" (pass {pass_idx + 1}/{passes})" if passes > 1 else ""
-            print(
-                f"Running benchmark on {image} "
-                f"(PYTHON_GIL={gil_env if gil_env is not None else 'default'})"
-                f"{pass_label}...",
-                file=sys.stderr,
-            )
-            rep = run_in_docker(
-                image,
-                rounds=rounds_per_pass,
-                threads=args.threads,
-                scale=args.scale,
-                only=selected,
-                gil_env=gil_env,
-                cpus=args.cpus,
-            )
-            per_image[img_idx].append(rep)
-
-    return [
-        (short_image_label(images[i]), _merge_pass_reports(per_image[i]))
-        for i in range(n_imgs)
+    specs = [
+        RunSpec(short_image_label(img), img, _resolve_gil_env(img, args))
+        for img in images
     ]
+    return _run_interleaved_specs(specs, args=args, selected=selected)
 
 
 def _write_summary(path: Path | None, content: str) -> None:
@@ -2429,15 +2494,45 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
-    matrix_images: list[str] = []
-    if args.matrix:
-        ns = args.namespace
-        matrix_images = [f"{ns}here-be-dragons:{v}" for v in DEFAULT_MATRIX_VARIANTS]
-    elif args.images:
-        matrix_images = list(args.images)
+    if args.gil_ablation:
+        img = args.gil_ablation
+        img_lbl = short_image_label(img)
+        ablation_specs = [
+            RunSpec(f"{img_lbl} (GIL=1)", img, "1"),
+            RunSpec(f"{img_lbl} (GIL=0)", img, "0"),
+        ]
+        collected = _run_interleaved_specs(ablation_specs, args=args, selected=selected)
+        collected[0][1]["metadata"]["image"] = ablation_specs[0].label
+        collected[1][1]["metadata"]["image"] = ablation_specs[1].label
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(
+                json.dumps(dict(collected), indent=2) + "\n", encoding="utf-8"
+            )
+        table, regressions = compare_reports(
+            collected[0][1],
+            collected[1][1],
+            regression_threshold=args.regression_threshold,
+            markdown=args.markdown,
+        )
+        print(json.dumps(dict(collected), indent=2) if args.json else table)
+        _write_summary(
+            args.summary_file,
+            f"\n## PYTHON_GIL=1 vs PYTHON_GIL=0 Ablation (`{img_lbl}`)\n\n{table}",
+        )
+        return 1 if regressions else 0
 
-    if matrix_images:
-        collected = _run_interleaved_images(matrix_images, args=args, selected=selected)
+    matrix_specs: list[RunSpec] = []
+    if args.matrix:
+        matrix_specs = _build_matrix_specs(args.namespace, args)
+    elif args.images:
+        matrix_specs = [
+            RunSpec(short_image_label(img), img, _resolve_gil_env(img, args))
+            for img in args.images
+        ]
+
+    if matrix_specs:
+        collected = _run_interleaved_specs(matrix_specs, args=args, selected=selected)
 
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
