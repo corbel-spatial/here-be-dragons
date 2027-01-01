@@ -74,12 +74,6 @@ Combines pre-release / `main` CPython, Arrow, and GDAL with `--disable-gil --wit
 docker run --name here-be-dragons-next-nogil -p 8080:8080 ghcr.io/corbel-spatial/here-be-dragons:next-nogil
 ```
 
-## 🚧 To-do List
-
-- [x] Add variants built with freethreaded Python (`--disable-gil`)
-- [x] Create a [benchmark suite](BENCHMARKS.md) and check new releases for performance regressions
-- [ ] Add more packages upon request - please open an issue!
-
 ## 📚 References 
 
 | Project                                                                                           | Source                            | Downstream Packages                                                                                                |
